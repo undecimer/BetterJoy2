@@ -336,6 +336,15 @@ public class JoyconManager
     private void OnDeviceConnected(string path, string serial, ushort productId, Joycon.ControllerType type, bool isUSB, bool isThirdparty, bool reconnect = false)
     {
         var device = HIDApi.Device.OpenPath(path);
+        if (!device.IsValid && !OperatingSystem.IsWindows())
+        {
+            // Give udev/systemd-logind a moment to finish applying uaccess ACLs on Linux hotplug.
+            for (var attempt = 0; attempt < 4 && !device.IsValid; attempt++)
+            {
+                Thread.Sleep(200);
+                device = HIDApi.Device.OpenPath(path);
+            }
+        }
         if (!device.IsValid)
         {
             // don't show an error message when the controller was dropped without hidapi callback notification (after standby for example)

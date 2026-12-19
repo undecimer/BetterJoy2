@@ -271,6 +271,14 @@ public sealed class LinuxBleScanner : IDisposable
         }
     }
 
+    public async Task RestartDiscoveryAsync(CancellationToken ct = default)
+    {
+        if (!AdapterAvailable) return;
+        await StopDiscoveryAsync();
+        await Task.Delay(150, ct);
+        await StartDiscoveryAsync(ct);
+    }
+
     public async Task StopDiscoveryAsync()
     {
         if (!_discovering || _conn == null || _adapterPath == null) return;
@@ -349,34 +357,17 @@ public sealed class LinuxBleScanner : IDisposable
             }
             else if (key == "ManufacturerData")
             {
-                var sig = reader.ReadSignature().ToString();
-                if (sig == "a{qv}")
+                var mdVariant = reader.ReadVariantValue();
+                if (mdVariant.Type == VariantValueType.Dictionary)
                 {
-                    var mdEnd = reader.ReadDictionaryStart();
-                    while (reader.HasNext(mdEnd))
+                    foreach (var entry in mdVariant.GetDictionary<ushort, VariantValue>())
                     {
-                        var companyId = reader.ReadUInt16();
-                        if (companyId == Ns2Protocol.BleManufacturerId)
+                        if (entry.Key == Ns2Protocol.BleManufacturerId && entry.Value.Type == VariantValueType.Array)
                         {
-                            var valSig = reader.ReadSignature().ToString();
-                            if (valSig == "ay")
-                            {
-                                nintendoData = reader.ReadArrayOfByte();
-                            }
-                            else
-                            {
-                                reader.ReadVariantValue();
-                            }
-                        }
-                        else
-                        {
-                            reader.ReadVariantValue();
+                            nintendoData = entry.Value.GetArray<byte>();
+                            break;
                         }
                     }
-                }
-                else
-                {
-                    reader.ReadVariantValue();
                 }
             }
             else
@@ -388,7 +379,9 @@ public sealed class LinuxBleScanner : IDisposable
         if (addr != null && nintendoData != null &&
             TryParseNintendoManufacturerData(nintendoData, out _, out var pid, out var isPairing, out var reconnectMac))
         {
-            Switch2Detected?.Invoke(new BleAdvertisementHit(addr.ToUpperInvariant(), pid, isPairing, reconnectMac));
+            var upperAddr = addr.ToUpperInvariant();
+            _logger?.Log($"[LinuxBLE] Adv {upperAddr} PID=0x{pid:X4} pairing={isPairing}", LogLevel.Debug);
+            Switch2Detected?.Invoke(new BleAdvertisementHit(upperAddr, pid, isPairing, reconnectMac));
         }
     }
 

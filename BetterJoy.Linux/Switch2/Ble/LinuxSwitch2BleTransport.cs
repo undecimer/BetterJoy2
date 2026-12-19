@@ -90,7 +90,15 @@ public sealed class LinuxSwitch2BleTransport : ISwitch2Transport
         att.Disconnected += OnAttDisconnected;
 
         await att.ConnectAsync(TimeSpan.FromSeconds(10), ct);
-        _ = await att.ExchangeMtuAsync(247, ct);
+        try
+        {
+            var mtu = await att.ExchangeMtuAsync(247, ct);
+            Log($"ATT MTU negotiated: {mtu}");
+        }
+        catch (Exception e)
+        {
+            Log($"MTU exchange skipped ({e.Message}); continuing with MTU {att.Mtu}.");
+        }
 
         var services = await att.DiscoverAllAsync(ct);
         var ns2Svc = services.FirstOrDefault(s => s.Uuid == Ns2Protocol.ServiceGuid)
@@ -128,6 +136,11 @@ public sealed class LinuxSwitch2BleTransport : ISwitch2Transport
         _responseHandle = responseChar.ValueHandle;
         _rumbleHandle = rumbleChar?.ValueHandle ?? 0;
         _inputNotifyHandles.Add(_inputHandle);
+
+        Log($"GATT handles on {_peerMac}: input=0x{_inputHandle:X4}(cccd={inputChar.Cccd?.ToString("X4") ?? "-"}) " +
+            $"cmd=0x{_commandHandle:X4} resp=0x{_responseHandle:X4}(cccd={responseChar.Cccd?.ToString("X4") ?? "-"}) " +
+            $"rumble=0x{_rumbleHandle:X4} audioOut=0x{_audioOutputHandle:X4} audioCmd=0x{_audioCommandHandle:X4} " +
+            $"needsHostPair={_needsHostPair}");
 
         if (responseChar.Cccd.HasValue)
         {
@@ -219,6 +232,11 @@ public sealed class LinuxSwitch2BleTransport : ISwitch2Transport
         var consecutiveFailures = 0;
         for (var i = 0; i < seq.Count; i++)
         {
+            if (_att is not { IsConnected: true })
+            {
+                throw new InvalidOperationException($"BLE link disconnected during init at step {i + 1}/{seq.Count}.");
+            }
+
             var (command, sub, data) = seq[i];
             try
             {
@@ -228,6 +246,10 @@ public sealed class LinuxSwitch2BleTransport : ISwitch2Transport
             catch (Exception e)
             {
                 Log($"Init step {i + 1}/{seq.Count} ({command:X2}:{sub:X2}) failed: {e.Message}", LogLevel.Warning);
+                if (_att is not { IsConnected: true })
+                {
+                    throw new InvalidOperationException($"BLE link lost after init step {i + 1}/{seq.Count} ({command:X2}:{sub:X2}).", e);
+                }
                 if (++consecutiveFailures >= 3)
                 {
                     throw new InvalidOperationException($"BLE init aborted after {consecutiveFailures} consecutive failures.", e);
@@ -248,7 +270,11 @@ public sealed class LinuxSwitch2BleTransport : ISwitch2Transport
 
     public async Task<byte[]> SendCommandAsync(byte command, byte subcommand, ReadOnlyMemory<byte> data, CancellationToken ct)
     {
-        var att = _att ?? throw new InvalidOperationException("BLE ATT transport not connected.");
+        var att = _att;
+        if (att is not { IsConnected: true })
+        {
+            throw new InvalidOperationException("BLE ATT transport not connected.");
+        }
         await _commandLock.WaitAsync(ct);
         var tcs = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
         Volatile.Write(ref _pendingCommand, new PendingCommand(command, subcommand, tcs));

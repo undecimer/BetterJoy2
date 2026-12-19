@@ -61,6 +61,12 @@ public sealed partial class LinuxHidHotplugMonitor : IHidHotplugMonitor
     [LibraryImport("libc.so.6", EntryPoint = "close", SetLastError = true)]
     private static partial int Close(int fd);
 
+    [LibraryImport("libc.so.6", EntryPoint = "access", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int Access(string pathname, int mode);
+
+    private const int R_OK = 4;
+    private const int W_OK = 2;
+
     public LinuxHidHotplugMonitor(ILogger? logger = null)
     {
         _logger = logger;
@@ -151,13 +157,31 @@ public sealed partial class LinuxHidHotplugMonitor : IHidHotplugMonitor
             var path = devName.StartsWith("/dev/", StringComparison.Ordinal) ? devName : $"/dev/{devName}";
             if (action == "add")
             {
-                // Brief settle so udev finishes applying uaccess ACL permissions on the new hidraw node.
-                Thread.Sleep(150);
+                // Wait for systemd-udevd + mtp-probe to finish applying uaccess RW ACLs (up to 2.5s).
+                if (!WaitForReadWriteAccess(path, timeoutMs: 2500))
+                {
+                    _logger?.Log($"Timed out waiting for RW permissions on {path}; attempting open anyway.", LogLevel.Debug);
+                }
+
+                if (!_running)
+                {
+                    continue;
+                }
+
                 var found = Manager.EnumerateDevices(0, 0).FirstOrDefault(d => d.Path == path);
                 if (!string.IsNullOrEmpty(found.Path))
                 {
-                    lock (_knownByPath) _knownByPath[path] = found;
-                    _callback?.Invoke(found, HotplugEvent.DeviceArrived);
+                    bool alreadyKnown;
+                    lock (_knownByPath)
+                    {
+                        alreadyKnown = _knownByPath.ContainsKey(path);
+                        _knownByPath[path] = found;
+                    }
+
+                    if (!alreadyKnown)
+                    {
+                        _callback?.Invoke(found, HotplugEvent.DeviceArrived);
+                    }
                 }
             }
             else if (action == "remove")
@@ -177,6 +201,23 @@ public sealed partial class LinuxHidHotplugMonitor : IHidHotplugMonitor
                 _callback?.Invoke(info, HotplugEvent.DeviceLeft);
             }
         }
+    }
+
+    private bool WaitForReadWriteAccess(string path, int timeoutMs)
+    {
+        var waited = 0;
+        while (_running && waited < timeoutMs)
+        {
+            if (Access(path, R_OK | W_OK) == 0)
+            {
+                return true;
+            }
+
+            Thread.Sleep(50);
+            waited += 50;
+        }
+
+        return Access(path, R_OK | W_OK) == 0;
     }
 
     public void Stop()

@@ -72,8 +72,9 @@ public sealed class LinuxSwitch2BleManager : IDisposable
             {
                 throw new InvalidOperationException("No Bluetooth adapter available on this system.");
             }
-            await _scanner.StartDiscoveryAsync(ct);
         }
+
+        await _scanner.RestartDiscoveryAsync(ct);
 
         var tcs = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
         Volatile.Write(ref _pairWaiter, tcs);
@@ -122,6 +123,8 @@ public sealed class LinuxSwitch2BleManager : IDisposable
             try
             {
                 await _scanner.StopDiscoveryAsync();
+                // Allow MT7921/BlueZ radio controller to settle after stopping LE discovery before raw L2CAP connect.
+                await Task.Delay(150);
 
                 var macBytes = ParseMacBigEndian(hit.Address);
                 var needsPair = hit.IsPairingAd || pairMode;

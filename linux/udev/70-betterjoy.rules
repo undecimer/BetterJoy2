@@ -3,7 +3,8 @@
 #   sudo udevadm control --reload-rules && sudo udevadm trigger
 
 # Virtual gamepads, mouse & keyboard via /dev/uinput (no root daemon required)
-KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", TAG+="uaccess"
+# MODE="0660" is required on Fedora/distros where uinput defaults to 0620 (which masks uaccess read bit!)
+KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", MODE="0660", GROUP="input", TAG+="uaccess"
 
 # Nintendo Co., Ltd. (057e) — Switch 1 & Switch 2 USB-C + Bluetooth hidraw & USB bulk
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="057e", TAG+="uaccess"
