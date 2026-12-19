@@ -329,8 +329,8 @@ public sealed partial class MainWindow : Window
             }
         }
 
-        AppendLog(File.Exists("/etc/udev/rules.d/70-betterjoy.rules")
-            ? "[OK] /etc/udev/rules.d/70-betterjoy.rules installed"
+        AppendLog(File.Exists("/etc/udev/rules.d/99-betterjoy.rules")
+            ? "[OK] /etc/udev/rules.d/99-betterjoy.rules installed"
             : "[WARN] udev rules missing — run linux/install.sh");
         AppendLog(LinuxBleScanner.HasSystemBluetoothAdapter()
             ? "[OK] Bluetooth adapter detected"

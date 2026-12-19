@@ -1,5 +1,5 @@
 # BetterJoy2 Linux udev rules — Switch 1, Switch 2 & NSO controllers + /dev/uinput
-# Install to /etc/udev/rules.d/70-betterjoy.rules and reload:
+# Install to /etc/udev/rules.d/99-betterjoy.rules and reload:
 #   sudo udevadm control --reload-rules && sudo udevadm trigger
 
 # Virtual gamepads, mouse & keyboard via /dev/uinput (no root daemon required)

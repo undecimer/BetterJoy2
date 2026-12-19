@@ -229,7 +229,7 @@ public static class Program
         }
         else
         {
-            PrintCheck("FAIL", "/dev/uinput", $"cannot open RW (errno {Marshal.GetLastPInvokeError()}) — install 70-betterjoy.rules");
+            PrintCheck("FAIL", "/dev/uinput", $"cannot open RW (errno {Marshal.GetLastPInvokeError()}) — install 99-betterjoy.rules");
             issues++;
         }
 
@@ -244,7 +244,7 @@ public static class Program
         PrintCheck(pactlOk ? "OK" : "WARN", "pactl CLI", pactlOk ? "available (PipeWire USB audio/mic switching)" : "not found");
 
         // 4. udev rules
-        var rulesPath = "/etc/udev/rules.d/70-betterjoy.rules";
+        var rulesPath = "/etc/udev/rules.d/99-betterjoy.rules";
         var rulesExist = File.Exists(rulesPath);
         PrintCheck(rulesExist ? "OK" : "WARN", "udev rules", rulesExist ? rulesPath : "missing — run linux/install.sh");
 
