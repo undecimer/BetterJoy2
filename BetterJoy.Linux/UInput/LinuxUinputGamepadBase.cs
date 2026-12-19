@@ -66,7 +66,7 @@ public abstract class LinuxUinputGamepadBase : IDisposable
             {
                 var err = Marshal.GetLastPInvokeError();
                 throw new InvalidOperationException(
-                    $"Could not open /dev/uinput (errno {err}). Install udev rules (99-betterjoy.rules) or run 'betterjoy doctor'.");
+                    $"Could not open /dev/uinput (errno {err}). Install udev rules (70-betterjoy.rules + 99-betterjoy-uinput.rules) or run 'betterjoy doctor'.");
             }
 
             try

@@ -29,6 +29,7 @@ public sealed partial class MainWindow : Window
     private readonly Dictionary<string, Bitmap> _iconCache = [];
 
     private BetterJoyLinuxEngine? _inProcessEngine;
+    private LinuxDaemonIpcServer? _inProcessIpc;
     private bool _usingDaemon;
     private bool _loadingConfig;
     private bool _shuttingDown;
@@ -41,15 +42,7 @@ public sealed partial class MainWindow : Window
         _refreshTimer.Tick += async (_, _) => await RefreshStatusAsync();
 
         Opened += async (_, _) => await InitializeBackendAsync();
-        Closing += (_, e) =>
-        {
-            if (!_shuttingDown && Application.Current?.ApplicationLifetime is Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime d &&
-                d.ShutdownMode == ShutdownMode.OnExplicitShutdown)
-            {
-                e.Cancel = true;
-                Hide();
-            }
-        };
+        Closed += (_, _) => ShutdownEngineSync();
     }
 
     private async Task InitializeBackendAsync()
@@ -78,6 +71,15 @@ public sealed partial class MainWindow : Window
             });
 
             _inProcessEngine.Start();
+            try
+            {
+                _inProcessIpc = new LinuxDaemonIpcServer(_inProcessEngine);
+                _inProcessIpc.Start();
+            }
+            catch (Exception ex)
+            {
+                AppendLog($"IPC server unavailable: {ex.Message}");
+            }
             RenderStatus(_inProcessEngine.GetStatus());
         }
 
@@ -85,13 +87,16 @@ public sealed partial class MainWindow : Window
         _refreshTimer.Start();
     }
 
-    public async Task ShutdownEngineAsync()
+    public void ShutdownEngineSync()
     {
+        if (_shuttingDown) return;
         _shuttingDown = true;
         _refreshTimer.Stop();
+        try { _inProcessIpc?.Dispose(); } catch { }
+        _inProcessIpc = null;
         if (_inProcessEngine != null)
         {
-            await _inProcessEngine.StopAsync();
+            try { _inProcessEngine.StopAsync().GetAwaiter().GetResult(); } catch { }
             _inProcessEngine.Dispose();
             _inProcessEngine = null;
         }
@@ -329,9 +334,12 @@ public sealed partial class MainWindow : Window
             }
         }
 
-        AppendLog(File.Exists("/etc/udev/rules.d/99-betterjoy.rules")
-            ? "[OK] /etc/udev/rules.d/99-betterjoy.rules installed"
-            : "[WARN] udev rules missing — run linux/install.sh");
+        AppendLog(File.Exists("/etc/udev/rules.d/70-betterjoy.rules")
+            ? "[OK] /etc/udev/rules.d/70-betterjoy.rules installed"
+            : "[WARN] 70-betterjoy.rules missing — run linux/install.sh");
+        AppendLog(File.Exists("/etc/udev/rules.d/99-betterjoy-uinput.rules")
+            ? "[OK] /etc/udev/rules.d/99-betterjoy-uinput.rules installed"
+            : "[WARN] 99-betterjoy-uinput.rules missing — run linux/install.sh");
         AppendLog(LinuxBleScanner.HasSystemBluetoothAdapter()
             ? "[OK] Bluetooth adapter detected"
             : "[WARN] No Bluetooth adapter in /sys/class/bluetooth (USB-C still works)");

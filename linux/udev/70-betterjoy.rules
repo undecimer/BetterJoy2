@@ -1,9 +1,8 @@
-# BetterJoy2 Linux udev rules — Switch 1, Switch 2 & NSO controllers + /dev/uinput
-# Install to /etc/udev/rules.d/99-betterjoy.rules and reload:
-#   sudo udevadm control --reload-rules && sudo udevadm trigger
+# BetterJoy2 Linux udev rules — runs BEFORE 73-seat-late.rules so TAG+="uaccess"
+# applies POSIX RW ACLs for Nintendo Switch 1, Switch 2 & NSO devices and /dev/uinput.
+# Companion rule: 99-betterjoy-uinput.rules keeps /dev/uinput MODE="0660" after 80-dotool.rules.
 
 # Virtual gamepads, mouse & keyboard via /dev/uinput (no root daemon required)
-# MODE="0660" is required on Fedora/distros where uinput defaults to 0620 (which masks uaccess read bit!)
 KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", MODE="0660", GROUP="input", TAG+="uaccess"
 
 # Nintendo Co., Ltd. (057e) — Switch 1 & Switch 2 USB-C + Bluetooth hidraw & USB bulk

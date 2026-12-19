@@ -23,7 +23,12 @@ public sealed class App : Application
         {
             _mainWindow = new MainWindow();
             desktop.MainWindow = _mainWindow;
-            desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            desktop.ShutdownMode = ShutdownMode.OnMainWindowClose;
+            desktop.ShutdownRequested += (_, _) =>
+            {
+                _mainWindow.ShutdownEngineSync();
+                _trayIcon?.Dispose();
+            };
 
             try
             {
@@ -33,12 +38,7 @@ public sealed class App : Application
                 var pairItem = new NativeMenuItem("Pair Switch 2 (BLE)");
                 pairItem.Click += (_, _) => { ShowMainWindow(); _ = _mainWindow.TriggerPairAsync(); };
                 var quitItem = new NativeMenuItem("Quit");
-                quitItem.Click += async (_, _) =>
-                {
-                    await _mainWindow.ShutdownEngineAsync();
-                    _trayIcon?.Dispose();
-                    desktop.Shutdown();
-                };
+                quitItem.Click += (_, _) => desktop.Shutdown();
 
                 menu.Add(showItem);
                 menu.Add(pairItem);
@@ -58,7 +58,6 @@ public sealed class App : Application
             catch
             {
                 // Tray icon optional on minimal compositors without StatusNotifierItem
-                desktop.ShutdownMode = ShutdownMode.OnMainWindowClose;
             }
         }
 

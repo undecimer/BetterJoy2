@@ -229,7 +229,7 @@ public static class Program
         }
         else
         {
-            PrintCheck("FAIL", "/dev/uinput", $"cannot open RW (errno {Marshal.GetLastPInvokeError()}) — install 99-betterjoy.rules");
+            PrintCheck("FAIL", "/dev/uinput", $"cannot open RW (errno {Marshal.GetLastPInvokeError()}) — run linux/install.sh");
             issues++;
         }
 
@@ -244,9 +244,11 @@ public static class Program
         PrintCheck(pactlOk ? "OK" : "WARN", "pactl CLI", pactlOk ? "available (PipeWire USB audio/mic switching)" : "not found");
 
         // 4. udev rules
-        var rulesPath = "/etc/udev/rules.d/99-betterjoy.rules";
+        var rulesPath = "/etc/udev/rules.d/70-betterjoy.rules";
+        var uinputRulePath = "/etc/udev/rules.d/99-betterjoy-uinput.rules";
         var rulesExist = File.Exists(rulesPath);
         PrintCheck(rulesExist ? "OK" : "WARN", "udev rules", rulesExist ? rulesPath : "missing — run linux/install.sh");
+        PrintCheck(File.Exists(uinputRulePath) ? "OK" : "WARN", "uinput 0660 rule", File.Exists(uinputRulePath) ? uinputRulePath : "missing — run linux/install.sh");
 
         // 5. Bluetooth adapter
         var hasBt = LinuxBleScanner.HasSystemBluetoothAdapter();
