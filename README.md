@@ -74,13 +74,24 @@ BetterJoy2 now includes a **native Linux backend** (`BetterJoy.Linux` daemon + C
 - **Cemuhook DSU gyro server:** `127.0.0.1:26760` (compatible with Cemu, Dolphin, Eden/Yuzu, Ryujinx, RetroArch).
 
 ### Linux Quick Install
-Requirements: `.NET 10 SDK` (to build from source), `hidapi`, `libusb`, `pipewire-pulse`/`libpulse`, `bluez` (for BLE).
+
+**Option A — Prebuilt release (no .NET SDK required):**
+Download `BetterJoy2-v9.0.0-beta.3-linux-x64.tar.gz` from the [Releases tab](https://github.com/undecimer/BetterJoy2/releases/), then:
+
+```bash
+tar -xzf BetterJoy2-v9.0.0-beta.3-linux-x64.tar.gz
+cd BetterJoy2-v9.0.0-beta.3-linux-x64
+./install.sh
+```
+
+**Option B — Build from source:**
+Requirements: `.NET 10 SDK`, `hidapi`, `libusb`, `pipewire-pulse`/`libpulse`, `bluez` (for BLE).
 
 ```bash
 ./linux/install.sh
 ```
 
-This publishes `betterjoy` (CLI/daemon) and `betterjoy-gui` (Avalonia GUI) to `~/.local/lib/betterjoy`, links launchers into `~/.local/bin`, installs the GNOME desktop entry + icon + `systemd --user` service, and installs `/etc/udev/rules.d/70-betterjoy.rules` + `/etc/udev/rules.d/99-betterjoy-uinput.rules` (enabling rootless `/dev/uinput` and Nintendo `057e` access).
+Both options install `betterjoy` (CLI/daemon) and `betterjoy-gui` (Avalonia GUI) to `~/.local/lib/betterjoy`, link launchers into `~/.local/bin`, install the GNOME desktop entry + icon + `systemd --user` service, and install `/etc/udev/rules.d/70-betterjoy.rules` + `/etc/udev/rules.d/99-betterjoy-uinput.rules` (enabling rootless `/dev/uinput` and Nintendo `057e` access).
 
 ### Linux Usage
 ```bash

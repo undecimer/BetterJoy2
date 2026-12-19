@@ -48,7 +48,7 @@
                     <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
                         <TextBlock Text="BetterJoy2" FontSize="21" FontWeight="Bold" Foreground="#F4F6FA" />
                         <Border Classes="pill">
-                            <TextBlock x:Name="VersionText" Text="v9.0.0-linux" FontSize="11" Foreground="#9AA7BD" />
+                            <TextBlock x:Name="VersionText" Text="v9.0.0-beta.3-linux" FontSize="11" Foreground="#9AA7BD" />
                         </Border>
                         <Border Classes="pill">
                             <TextBlock x:Name="ModeBadgeText" Text="Starting..." FontSize="11" Foreground="#78C2FF" />

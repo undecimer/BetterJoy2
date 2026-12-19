@@ -271,3 +271,6 @@ build/
 !README.txt
 
 .refs/
+
+# Linux release build output
+dist-linux/
