@@ -4,8 +4,8 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using BetterJoy.Forms;
 using BetterJoy.Logging;
+using BetterJoy.Platform;
 using Windows.Devices.Bluetooth;
 using Windows.Devices.Bluetooth.Advertisement;
 using Windows.Devices.Bluetooth.GenericAttributeProfile;
@@ -25,7 +25,7 @@ internal sealed class Switch2Manager : IDisposable
 
     private readonly ILogger? _logger;
     private readonly JoyconManager _manager;
-    private readonly MainForm _form;
+    private readonly IControllerUiHost _form;
     private readonly BluetoothLEAdvertisementWatcher _watcher;
     private readonly ConcurrentDictionary<ulong, byte> _connecting = new();
     private readonly CancellationTokenSource _cts = new();
@@ -34,7 +34,7 @@ internal sealed class Switch2Manager : IDisposable
 
     public static Switch2Manager? Instance => _instance;
 
-    private Switch2Manager(ILogger? logger, JoyconManager manager, MainForm form)
+    private Switch2Manager(ILogger? logger, JoyconManager manager, IControllerUiHost form)
     {
         _logger = logger;
         _manager = manager;
@@ -49,7 +49,7 @@ internal sealed class Switch2Manager : IDisposable
         _watcher.Received += OnAdvertisementReceived;
     }
 
-    public static void Start(ILogger? logger, JoyconManager manager, MainForm form)
+    public static void Start(ILogger? logger, JoyconManager manager, IControllerUiHost form)
     {
         try
         {

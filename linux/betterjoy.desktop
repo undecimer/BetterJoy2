@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=BetterJoy2
+Comment=Nintendo Switch 1 & Switch 2 Controller Bridge (Xbox/DS4, DSU Gyro, Optical Mouse, Pro 2 Audio)
+Exec=__HOME__/.local/bin/betterjoy-gui
+Icon=betterjoy
+Terminal=false
+StartupWMClass=betterjoy-gui
+Categories=Game;Utility;
+Keywords=nintendo;switch;joycon;pro controller;gamepad;gyro;dsu;

@@ -6,6 +6,7 @@ using BetterJoy.Exceptions;
 using BetterJoy.Forms;
 using BetterJoy.Logging;
 using BetterJoy.Network.Server;
+using BetterJoy.Platform;
 using Nefarius.Drivers.HidHide;
 using Nefarius.ViGEm.Client;
 using Nefarius.ViGEm.Client.Exceptions;
@@ -43,7 +44,7 @@ internal class Program
     private static readonly HashSet<string> _blockedDeviceInstances = [];
 
     private static bool _isRunning;
-    public static bool IsSuspended { get; private set; }
+    public static bool IsSuspended { get => RuntimeContext.IsSuspended; private set => RuntimeContext.IsSuspended = value; }
 
     private static readonly string _appGuid = "1bf709e9-c133-41df-933a-c9ff3f664c7b"; // randomly-generated
     private static Mutex _mutexInstance;
@@ -59,6 +60,15 @@ internal class Program
 
     public static void Start()
     {
+        Settings.SettingsPath = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(ProgramLocation) ?? AppContext.BaseDirectory, "settings");
+        RuntimeContext.GamepadFactory = WindowsVirtualGamepadFactory.Instance;
+        RuntimeContext.InputInjector = WindowsInputInjector.Instance;
+        RuntimeContext.DeviceHider = new WindowsDeviceHider(AddDeviceToBlocklist);
+        RuntimeContext.Switch2Platform = WindowsSwitch2PlatformProvider.Instance;
+        RuntimeContext.ConfigProvider = AppConfigProvider.Instance;
+        RuntimeContext.BeginHighResolutionTimer = () => _ = NativeMethods.timeBeginPeriod(1);
+        RuntimeContext.EndHighResolutionTimer = () => _ = NativeMethods.timeEndPeriod(1);
+
         Config = new(_logger);
         Config.Update();
 
@@ -99,6 +109,7 @@ internal class Program
                 if (nic.Name.Contains("Bluetooth"))
                 {
                     BtMac = nic.GetPhysicalAddress();
+                    RuntimeContext.BtMac = BtMac;
                 }
             }
         }
@@ -108,6 +119,8 @@ internal class Program
 
         Mgr = new JoyconManager(_logger, _form);
         Server = new UdpServer(_logger, Mgr.Controllers);
+        RuntimeContext.Mgr = Mgr;
+        RuntimeContext.Server = Server;
 
         if (!Config.MotionServer)
         {
@@ -420,6 +433,8 @@ internal class Program
     public static void UpdateThirdpartyControllers(List<SController> controllers)
     {
         ThirdpartyCons.Set(controllers);
+        RuntimeContext.ThirdpartyCons.Set(controllers.ConvertAll(c =>
+            new ThirdPartyControllerEntry(c.Manufacturer, c.Product, c.VendorId, c.ProductId, c.SerialNumber, c.Type)));
     }
 
     private static void InitializeLogger()

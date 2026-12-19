@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <TargetFramework>net10.0</TargetFramework>
+        <RootNamespace>BetterJoy</RootNamespace>
+        <AssemblyName>BetterJoy.Core</AssemblyName>
+        <AssemblyVersion>9.0.0</AssemblyVersion>
+        <FileVersion>$(AssemblyVersion)</FileVersion>
+        <Version>$(AssemblyVersion)</Version>
+        <Copyright>Copyright © 2024-2026</Copyright>
+        <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+        <NeutralLanguage>en</NeutralLanguage>
+        <Nullable>enable</Nullable>
+        <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+        <RestoreSources>https://api.nuget.org/v3/index.json</RestoreSources>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Concentus" Version="2.2.3" />
+        <PackageReference Include="Microsoft.Extensions.ObjectPool" Version="10.0.8" />
+        <PackageReference Include="System.Configuration.ConfigurationManager" Version="10.0.0" />
+        <PackageReference Include="System.IO.Hashing" Version="10.0.8" />
+    </ItemGroup>
+</Project>

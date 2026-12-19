@@ -1,0 +1,15 @@
+# BetterJoy2 Linux udev rules — Switch 1, Switch 2 & NSO controllers + /dev/uinput
+# Install to /etc/udev/rules.d/70-betterjoy.rules and reload:
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+
+# Virtual gamepads, mouse & keyboard via /dev/uinput (no root daemon required)
+KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", TAG+="uaccess"
+
+# Nintendo Co., Ltd. (057e) — Switch 1 & Switch 2 USB-C + Bluetooth hidraw & USB bulk
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="057e", TAG+="uaccess"
+SUBSYSTEM=="hidraw", KERNELS=="*057E:*", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="057e", TAG+="uaccess"
+
+# Nintendo Switch 1 & Switch 2 evdev nodes (allows EVIOCGRAB hiding to prevent double input)
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{id/vendor}=="057e", TAG+="uaccess"
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="057e", TAG+="uaccess"

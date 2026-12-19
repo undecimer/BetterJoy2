@@ -1,0 +1,348 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net.NetworkInformation;
+using System.Threading;
+using System.Threading.Tasks;
+using BetterJoy.Config;
+using BetterJoy.Controller;
+using BetterJoy.Controller.Mapping;
+using BetterJoy.Controller.Switch2;
+using BetterJoy.Hardware.SubCommand;
+using BetterJoy.HIDApi;
+using BetterJoy.Linux.Config;
+using BetterJoy.Linux.Hid;
+using BetterJoy.Linux.Switch2.Audio;
+using BetterJoy.Linux.Switch2.Ble;
+using BetterJoy.Linux.Switch2.Usb;
+using BetterJoy.Linux.UInput;
+using BetterJoy.Logging;
+using BetterJoy.Network.Server;
+using BetterJoy.Platform;
+
+namespace BetterJoy.Linux;
+
+public sealed record ControllerSnapshot(
+    int PadId,
+    string Path,
+    string SerialOrMac,
+    string Name,
+    string Type,
+    string Transport,
+    string Battery,
+    bool Charging,
+    bool IsJoined,
+    bool IsJoycon,
+    bool IsLeft,
+    bool IsPro2,
+    bool HeadsetConnected,
+    string? JoinedWith,
+    string State);
+
+public sealed record EngineStatusSnapshot(
+    string Version,
+    bool Running,
+    bool MotionServerRunning,
+    string MotionServerEndpoint,
+    bool BluetoothAdapterAvailable,
+    string? BluetoothAdapterMac,
+    IReadOnlyList<ControllerSnapshot> Controllers);
+
+public sealed record LogLine(DateTime Timestamp, string Level, string Message);
+
+internal sealed class LinuxVirtualGamepadFactory : IVirtualGamepadFactory
+{
+    public IOutputControllerXbox360 CreateXbox360(ushort? vendorId = null, ushort? productId = null, string? name = null, string? mac = null)
+        => new LinuxUinputXbox360(vendorId, productId, name, mac);
+
+    public IOutputControllerDualShock4 CreateDualShock4(ushort? vendorId = null, ushort? productId = null, string? name = null, string? mac = null)
+        => new LinuxUinputDualShock4(vendorId, productId, name, mac);
+}
+
+internal sealed class LinuxSwitch2PlatformProvider(Func<LinuxSwitch2BleManager?> getBleManager) : ISwitch2PlatformProvider
+{
+    public ISwitch2Transport CreateUsbTransport(Device device, ushort productId, ILogger? logger)
+        => new LinuxSwitch2UsbTransport(device, productId, logger);
+
+    public ISwitch2AudioBridge? CreateAudioBridge(ISwitch2Transport transport, Func<Pro2AudioOptions> getOptions, Action<string, LogLevel> log)
+        => new LinuxSwitch2AudioBridge(transport, getOptions, log);
+
+    public IDisposable? StartBleDiscovery(ILogger? logger, JoyconManager manager, IControllerUiHost uiHost)
+    {
+        var ble = getBleManager();
+        ble?.Start();
+        return ble;
+    }
+}
+
+public sealed class BetterJoyLinuxEngine : IControllerUiHost, IDisposable
+{
+    public const string VersionString = "v9.0.0-linux";
+
+    private readonly JsonConfigProvider _configProvider;
+    private readonly Logger _logger;
+    private readonly ConcurrentQueue<LogLine> _recentLogs = new();
+    private readonly LinuxUinputInjector _injector;
+    private readonly LinuxEvdevGrabber _evdevGrabber;
+    private readonly LinuxHidHotplugMonitor _hotplugMonitor;
+    private readonly List<KeyValuePair<string, short[]>> _motionCal = [];
+    private readonly List<KeyValuePair<string, ushort[]>> _stickCal = [];
+
+    private ProgramConfig _programConfig;
+    private JoyconManager? _manager;
+    private UdpServer? _udpServer;
+    private LinuxSwitch2BleManager? _bleManager;
+    private bool _running;
+    private bool _disposed;
+
+    public bool AllowCalibration => true;
+    public JsonConfigProvider ConfigProvider => _configProvider;
+    public ILogger Logger => _logger;
+    public bool IsRunning => _running;
+
+    public event Action? StateChanged;
+    public event Action<LogLine>? LogEmitted;
+
+    public BetterJoyLinuxEngine(string? configPath = null, string? logPath = null)
+    {
+        _configProvider = new JsonConfigProvider(configPath);
+        Directory.CreateDirectory(JsonConfigProvider.DefaultConfigDirectory);
+
+        var resolvedLog = logPath ?? Path.Combine(
+            Environment.GetEnvironmentVariable("XDG_STATE_HOME")
+                ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "state"),
+            "betterjoy",
+            "betterjoy.log");
+        Directory.CreateDirectory(Path.GetDirectoryName(resolvedLog)!);
+
+        _logger = new Logger(resolvedLog);
+        _logger.OnMessageLogged += OnMessageLogged;
+
+        _programConfig = new ProgramConfig(_logger);
+        _injector = new LinuxUinputInjector(_logger);
+        _evdevGrabber = new LinuxEvdevGrabber(() => _programConfig.UseHIDHide, _logger);
+        _hotplugMonitor = new LinuxHidHotplugMonitor(_logger);
+    }
+
+    private void OnMessageLogged(string message, LogLevel level, Exception? ex)
+    {
+        var full = ex == null ? message : $"{message} ({ex.Message})";
+        var line = new LogLine(DateTime.Now, level.ToString(), full);
+        _recentLogs.Enqueue(line);
+        while (_recentLogs.Count > 300)
+        {
+            _recentLogs.TryDequeue(out _);
+        }
+        LogEmitted?.Invoke(line);
+    }
+
+    public void Start()
+    {
+        if (_running) return;
+
+        Settings.SettingsPath = Path.Combine(JsonConfigProvider.DefaultConfigDirectory, "settings");
+        RuntimeContext.ConfigProvider = _configProvider;
+        RuntimeContext.GamepadFactory = new LinuxVirtualGamepadFactory();
+        RuntimeContext.InputInjector = _injector;
+        RuntimeContext.DeviceHider = _evdevGrabber;
+        RuntimeContext.Switch2Platform = new LinuxSwitch2PlatformProvider(() => _bleManager);
+        RuntimeContext.DefaultCaptureKeyCode = 99; // KEY_SYSRQ
+
+        _programConfig = new ProgramConfig(_logger);
+        _programConfig.Update();
+
+        Settings.Init(_motionCal, _stickCal);
+
+        _manager = new JoyconManager(_logger, this);
+        _udpServer = new UdpServer(_logger, _manager.Controllers);
+        RuntimeContext.Mgr = _manager;
+        RuntimeContext.Server = _udpServer;
+
+        if (_programConfig.MotionServer)
+        {
+            _udpServer.Start(_programConfig.IP, _programConfig.Port);
+        }
+        else
+        {
+            _logger.Log("Motion server is OFF.");
+        }
+
+        Manager.SetHotplugMonitor(_hotplugMonitor);
+        _manager.Start();
+
+        _bleManager = new LinuxSwitch2BleManager(_logger, _manager, this);
+        _bleManager.Start();
+
+        if (!string.IsNullOrEmpty(_bleManager.AdapterMac))
+        {
+            try
+            {
+                RuntimeContext.BtMac = PhysicalAddress.Parse(_bleManager.AdapterMac.Replace(":", ""));
+            }
+            catch { }
+        }
+
+        _running = true;
+        _logger.Log($"BetterJoy2 Linux {VersionString} ready.");
+        StateChanged?.Invoke();
+    }
+
+    public async Task StopAsync()
+    {
+        if (!_running) return;
+        _running = false;
+
+        _bleManager?.Dispose();
+        _bleManager = null;
+
+        if (_manager != null)
+        {
+            await _manager.Stop();
+        }
+
+        if (_udpServer != null)
+        {
+            await _udpServer.Stop();
+        }
+
+        _evdevGrabber.UnhideAll();
+        _injector.Dispose();
+        StateChanged?.Invoke();
+    }
+
+    public EngineStatusSnapshot GetStatus()
+    {
+        var list = new List<ControllerSnapshot>();
+        if (_manager != null)
+        {
+            foreach (var c in _manager.Controllers)
+            {
+                var transport = c.Path.StartsWith("ble://", StringComparison.OrdinalIgnoreCase)
+                    ? "BLE"
+                    : (c.IsUSB ? "USB-C" : "BT");
+
+                list.Add(new ControllerSnapshot(
+                    PadId: c.PadId,
+                    Path: c.Path,
+                    SerialOrMac: c.SerialOrMac,
+                    Name: c.GetControllerName(),
+                    Type: c.Type.ToString(),
+                    Transport: transport,
+                    Battery: c.Battery.ToString(),
+                    Charging: c.Charging,
+                    IsJoined: c.IsJoined,
+                    IsJoycon: c.IsJoycon,
+                    IsLeft: c.IsLeft,
+                    IsPro2: c.Type == Joycon.ControllerType.Pro2,
+                    HeadsetConnected: c is Switch2Device sw2 && sw2.IsHeadsetConnected,
+                    JoinedWith: c.Other != null && c.Other != c ? c.Other.Path : null,
+                    State: c.State.ToString()));
+            }
+        }
+
+        return new EngineStatusSnapshot(
+            Version: VersionString,
+            Running: _running,
+            MotionServerRunning: _udpServer?.Running ?? false,
+            MotionServerEndpoint: $"{_programConfig.IP}:{_programConfig.Port}",
+            BluetoothAdapterAvailable: _bleManager?.AdapterAvailable ?? LinuxBleScanner.HasSystemBluetoothAdapter(),
+            BluetoothAdapterMac: _bleManager?.AdapterMac,
+            Controllers: list);
+    }
+
+    public IReadOnlyList<LogLine> GetRecentLogs(int count = 100)
+    {
+        var all = _recentLogs.ToArray();
+        return all.Length <= count ? all : all[^count..];
+    }
+
+    public Task<string?> PairSwitch2Async(TimeSpan timeout, CancellationToken ct = default)
+    {
+        if (_bleManager == null)
+        {
+            throw new InvalidOperationException("Engine is not running.");
+        }
+        return _bleManager.PairAsync(timeout, ct);
+    }
+
+    public bool JoinOrSplit(string idOrPath)
+    {
+        if (_manager == null) return false;
+        var controller = FindController(idOrPath);
+        if (controller == null) return false;
+        var ok = _manager.JoinOrSplitJoycon(controller);
+        if (ok) StateChanged?.Invoke();
+        return ok;
+    }
+
+    public bool Locate(string idOrPath)
+    {
+        var controller = FindController(idOrPath);
+        if (controller == null) return false;
+        _ = Task.Run(async () =>
+        {
+            controller.SetRumble(160, 320, 0.8f, 0.8f);
+            await Task.Delay(350);
+            controller.SetRumble(160, 320, 0f, 0f);
+        });
+        return true;
+    }
+
+    public bool Disconnect(string idOrPath)
+    {
+        var controller = FindController(idOrPath);
+        if (controller == null) return false;
+        controller.Drop(false, false);
+        StateChanged?.Invoke();
+        return true;
+    }
+
+    public void SetConfigValue(string key, string value)
+    {
+        _configProvider.SetValue(key, value);
+        _programConfig.Update();
+        _manager?.ApplyAllConfigs(showErrors: false);
+        StateChanged?.Invoke();
+    }
+
+    private IControllerDevice? FindController(string idOrPath)
+    {
+        if (_manager == null) return null;
+        if (int.TryParse(idOrPath, out var padId))
+        {
+            return _manager.Controllers.FirstOrDefault(c => c.PadId == padId || c.PadId == padId - 1);
+        }
+
+        return _manager.Controllers.FirstOrDefault(c =>
+            string.Equals(c.Path, idOrPath, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(c.SerialOrMac, idOrPath, StringComparison.OrdinalIgnoreCase));
+    }
+
+    // IControllerUiHost
+    public short[]? ActiveCalibrationMotionData(string serNum)
+        => _motionCal.FirstOrDefault(p => p.Key == serNum).Value;
+
+    public ushort[]? ActiveCaliSticksData(string serNum)
+        => _stickCal.FirstOrDefault(p => p.Key == serNum).Value;
+
+    public void AddController(IControllerDevice controller) => StateChanged?.Invoke();
+    public void RemoveController(IControllerDevice controller) => StateChanged?.Invoke();
+    public void JoinJoycon(IControllerDevice controller, IControllerDevice other) => StateChanged?.Invoke();
+    public void SplitJoycon(IControllerDevice controller, IControllerDevice other) => StateChanged?.Invoke();
+    public void SetBatteryColor(IControllerDevice controller, BatteryLevel batteryLevel) => StateChanged?.Invoke();
+    public void SetCharging(IControllerDevice controller, bool charging) => StateChanged?.Invoke();
+    public void Tooltip(string msg) => _logger.Log(msg, LogLevel.Info);
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        try { StopAsync().GetAwaiter().GetResult(); } catch { }
+        _evdevGrabber.Dispose();
+        _hotplugMonitor.Dispose();
+        _injector.Dispose();
+        _logger.Dispose();
+    }
+}

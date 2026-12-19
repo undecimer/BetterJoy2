@@ -1,0 +1,12 @@
+[Unit]
+Description=BetterJoy2 — Nintendo Switch 1 & 2 Controller Daemon
+After=graphical-session.target sound.target bluetooth.service
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/betterjoy run
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

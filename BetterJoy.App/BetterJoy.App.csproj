@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <OutputType>WinExe</OutputType>
+        <TargetFramework>net10.0</TargetFramework>
+        <RootNamespace>BetterJoy.App</RootNamespace>
+        <AssemblyName>betterjoy-gui</AssemblyName>
+        <AssemblyVersion>9.0.0</AssemblyVersion>
+        <FileVersion>$(AssemblyVersion)</FileVersion>
+        <Version>$(AssemblyVersion)</Version>
+        <Copyright>Copyright © 2024-2026</Copyright>
+        <Nullable>enable</Nullable>
+        <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+        <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+        <RestoreSources>https://api.nuget.org/v3/index.json</RestoreSources>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\BetterJoy.Core\BetterJoy.Core.csproj" />
+        <ProjectReference Include="..\BetterJoy.Linux\BetterJoy.Linux.csproj" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Avalonia" Version="11.2.5" />
+        <PackageReference Include="Avalonia.Desktop" Version="11.2.5" />
+        <PackageReference Include="Avalonia.Themes.Fluent" Version="11.2.5" />
+        <PackageReference Include="Avalonia.Fonts.Inter" Version="11.2.5" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <AvaloniaResource Include="..\BetterJoy\Icons\*.png" Link="Assets\Icons\%(Filename)%(Extension)" />
+        <AvaloniaResource Include="..\BetterJoy\Icons\betterjoy_icon.ico" Link="Assets\Icons\betterjoy_icon.ico" />
+    </ItemGroup>
+</Project>

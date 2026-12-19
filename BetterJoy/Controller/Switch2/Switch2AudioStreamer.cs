@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 using BetterJoy.Logging;
+using BetterJoy.Platform;
 using Concentus;
 using Concentus.Enums;
 using NAudio.CoreAudioApi;
@@ -22,9 +23,8 @@ namespace BetterJoy.Controller.Switch2;
 ///   96 kbps CBR CELT-only Opus (240 B) via Concentus, and streams split 120 B chunks
 ///   to GATT audio handle 0x002C after enabling audio on 0x0032.
 /// </summary>
-internal sealed class Switch2AudioStreamer : IDisposable
+internal sealed class Switch2AudioStreamer : ISwitch2AudioBridge
 {
-    internal readonly record struct Pro2AudioOptions(bool OutputEnabled, bool UsbMicEnabled, bool AutoSwitchUsbMic);
 
     private static readonly Guid MediaSubtypeIeeeFloat = new("00000003-0000-0010-8000-00aa00389b71");
     private static readonly Guid MediaSubtypePcm = new("00000001-0000-0010-8000-00aa00389b71");

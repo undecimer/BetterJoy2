@@ -3,6 +3,7 @@ using BetterJoy.Controller;
 using BetterJoy.Exceptions;
 using BetterJoy.Hardware.SubCommand;
 using BetterJoy.Logging;
+using BetterJoy.Platform;
 using BetterJoy.Properties;
 using Microsoft.Win32;
 using System;
@@ -16,8 +17,9 @@ using System.Windows.Forms;
 
 namespace BetterJoy.Forms;
 
-public partial class MainForm : Form
+public partial class MainForm : Form, IControllerUiHost
 {
+    bool IControllerUiHost.AllowCalibration => Config.AllowCalibration;
     public enum ControllerAction
     {
         None,

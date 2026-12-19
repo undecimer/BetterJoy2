@@ -4,100 +4,8 @@ using System;
 
 namespace BetterJoy.Controller.Mapping;
 
-public enum DpadDirection
+public class OutputControllerDualShock4 : IOutputControllerDualShock4
 {
-    None,
-    Northwest,
-    West,
-    Southwest,
-    South,
-    Southeast,
-    East,
-    Northeast,
-    North
-}
-
-public struct OutputControllerDualShock4InputState
-{
-    public bool Triangle;
-    public bool Circle;
-    public bool Cross;
-    public bool Square;
-
-    public bool TriggerLeft;
-    public bool TriggerRight;
-
-    public bool ShoulderLeft;
-    public bool ShoulderRight;
-
-    public bool Options;
-    public bool Share;
-    public bool Ps;
-    public bool Touchpad;
-
-    public bool ThumbLeft;
-    public bool ThumbRight;
-
-    public DpadDirection DPad;
-
-    public byte ThumbLeftX;
-    public byte ThumbLeftY;
-    public byte ThumbRightX;
-    public byte ThumbRightY;
-
-    public byte TriggerLeftValue;
-    public byte TriggerRightValue;
-
-    public short GyroX;
-    public short GyroY;
-    public short GyroZ;
-
-    public short AccelX;
-    public short AccelY;
-    public short AccelZ;
-
-    public ushort Timestamp;
-    public bool HasMotion;
-
-    public readonly bool IsEqual(OutputControllerDualShock4InputState other)
-    {
-        if (HasMotion || other.HasMotion)
-        {
-            return false;
-        }
-
-        var buttons = Triangle == other.Triangle
-                      && Circle == other.Circle
-                      && Cross == other.Cross
-                      && Square == other.Square
-                      && TriggerLeft == other.TriggerLeft
-                      && TriggerRight == other.TriggerRight
-                      && ShoulderLeft == other.ShoulderLeft
-                      && ShoulderRight == other.ShoulderRight
-                      && Options == other.Options
-                      && Share == other.Share
-                      && Ps == other.Ps
-                      && Touchpad == other.Touchpad
-                      && ThumbLeft == other.ThumbLeft
-                      && ThumbRight == other.ThumbRight
-                      && DPad == other.DPad;
-
-        var axis = ThumbLeftX == other.ThumbLeftX
-                   && ThumbLeftY == other.ThumbLeftY
-                   && ThumbRightX == other.ThumbRightX
-                   && ThumbRightY == other.ThumbRightY;
-
-        var triggers = TriggerLeftValue == other.TriggerLeftValue
-                       && TriggerRightValue == other.TriggerRightValue;
-
-        return buttons && axis && triggers;
-    }
-}
-
-public class OutputControllerDualShock4
-{
-    public delegate void DualShock4FeedbackReceivedEventHandler(DualShock4FeedbackReceivedEventArgs e);
-
     private readonly IDualShock4Controller? _controller;
     private readonly byte[] _rawReportEx = new byte[63];
 
@@ -128,7 +36,7 @@ public class OutputControllerDualShock4
         Init();
     }
 
-    public event DualShock4FeedbackReceivedEventHandler? FeedbackReceived;
+    public event Action<RumbleFeedbackEventArgs>? FeedbackReceived;
 
     private void Init()
     {
@@ -145,7 +53,7 @@ public class OutputControllerDualShock4
 
     private void FeedbackReceivedRcv(object sender, DualShock4FeedbackReceivedEventArgs e)
     {
-        FeedbackReceived?.Invoke(e);
+        FeedbackReceived?.Invoke(new RumbleFeedbackEventArgs(e.LargeMotor, e.SmallMotor));
     }
 
     public bool IsConnected()

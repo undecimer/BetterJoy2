@@ -1,79 +1,11 @@
 using Nefarius.ViGEm.Client.Targets;
 using Nefarius.ViGEm.Client.Targets.Xbox360;
+using System;
 
 namespace BetterJoy.Controller.Mapping;
 
-public struct OutputControllerXbox360InputState
+public class OutputControllerXbox360 : IOutputControllerXbox360
 {
-    // buttons
-    public bool ThumbStickLeft;
-    public bool ThumbStickRight;
-
-    public bool Y;
-    public bool X;
-    public bool B;
-    public bool A;
-
-    public bool Start;
-    public bool Back;
-
-    public bool Guide;
-
-    public bool ShoulderLeft;
-    public bool ShoulderRight;
-
-    // dpad
-    public bool DpadUp;
-    public bool DpadRight;
-    public bool DpadDown;
-    public bool DpadLeft;
-
-    // axis
-    public short AxisLeftX;
-    public short AxisLeftY;
-
-    public short AxisRightX;
-    public short AxisRightY;
-
-    // triggers
-    public byte TriggerLeft;
-    public byte TriggerRight;
-
-    public readonly bool IsEqual(OutputControllerXbox360InputState other)
-    {
-        var buttons = ThumbStickLeft == other.ThumbStickLeft
-                      && ThumbStickRight == other.ThumbStickRight
-                      && Y == other.Y
-                      && X == other.X
-                      && B == other.B
-                      && A == other.A
-                      && Start == other.Start
-                      && Back == other.Back
-                      && Guide == other.Guide
-                      && ShoulderLeft == other.ShoulderLeft
-                      && ShoulderRight == other.ShoulderRight;
-
-        var dpad = DpadUp == other.DpadUp
-                   && DpadRight == other.DpadRight
-                   && DpadDown == other.DpadDown
-                   && DpadLeft == other.DpadLeft;
-
-        var axis = AxisLeftX == other.AxisLeftX
-                   && AxisLeftY == other.AxisLeftY
-                   && AxisRightX == other.AxisRightX
-                   && AxisRightY == other.AxisRightY;
-
-        var triggers = TriggerLeft == other.TriggerLeft
-                       && TriggerRight == other.TriggerRight;
-
-        return buttons && dpad && axis && triggers;
-    }
-}
-
-public class OutputControllerXbox360
-{
-    public delegate void Xbox360FeedbackReceivedEventHandler(Xbox360FeedbackReceivedEventArgs e);
-
     private readonly IXbox360Controller? _xboxController;
 
     private OutputControllerXbox360InputState _currentState;
@@ -102,7 +34,7 @@ public class OutputControllerXbox360
         Init();
     }
 
-    public event Xbox360FeedbackReceivedEventHandler? FeedbackReceived;
+    public event Action<RumbleFeedbackEventArgs>? FeedbackReceived;
 
     private void Init()
     {
@@ -117,7 +49,7 @@ public class OutputControllerXbox360
 
     private void FeedbackReceivedRcv(object sender, Xbox360FeedbackReceivedEventArgs e)
     {
-        FeedbackReceived?.Invoke(e);
+        FeedbackReceived?.Invoke(new RumbleFeedbackEventArgs(e.LargeMotor, e.SmallMotor, e.LedNumber));
     }
 
     public bool UpdateInput(OutputControllerXbox360InputState newState)

@@ -59,6 +59,46 @@ Go to the [Releases tab](https://github.com/undecimer/BetterJoy2/releases/)!
 
 * You can use Pro Controllers, Joy-Cons, and NSO controllers as normal Xbox 360 (XInput) or DualShock 4 controllers on your PC - try it with Steam!
 
+# Linux Support (Beta — Fedora / Arch / Ubuntu / SteamOS)
+
+BetterJoy2 now includes a **native Linux backend** (`BetterJoy.Linux` daemon + CLI) and a **cross-platform Avalonia desktop GUI** (`BetterJoy.App`), sharing the exact same Switch 1 & Switch 2 protocol/calibration/DSU/Opus engine via `BetterJoy.Core`.
+
+**Zero kernel modules or out-of-tree BlueZ patches required:**
+- **Virtual gamepads & input:** Built-in Linux `/dev/uinput` (Xbox 360 `xpad`, DualShock 4, Force Feedback rumble, plus relative mouse & keyboard for **Joy-Con 2 optical desk mouse**, gyro-to-mouse, and remaps on Wayland/X11/Gamescope).
+- **Double-input hiding:** `EVIOCGRAB` physical evdev grab (Linux equivalent of HidHide).
+- **Switch 1 & Switch 2 USB-C:** `libhidapi-hidraw` (UTF-32 `wchar_t` aware) + `PF_NETLINK` hotplug + `libusb-1.0` vendor bulk channel (with HID output-report fallback).
+- **Switch 2 BLE wireless:** Raw `AF_BLUETOOTH` L2CAP ATT sockets (`BT_SECURITY_LOW`) + BlueZ D-Bus LE advertisement scanner (`Tmds.DBus.Protocol`) — bypasses BlueZ GATT/SMP pairing quirks!
+- **Pro Controller 2 3.5 mm headset audio (PipeWire/PulseAudio):**
+  - **BLE:** 48 kHz stereo 96 kbps CBR CELT-only Opus loopback stream (`libpulse-simple` + `Concentus`).
+  - **USB-C:** UAC1 sink/source management via `pactl`, auto-unmute/mute TRRS mic on plug/unplug, and optional default microphone auto-switching.
+- **Cemuhook DSU gyro server:** `127.0.0.1:26760` (compatible with Cemu, Dolphin, Eden/Yuzu, Ryujinx, RetroArch).
+
+### Linux Quick Install
+Requirements: `.NET 10 SDK` (to build from source), `hidapi`, `libusb`, `pipewire-pulse`/`libpulse`, `bluez` (for BLE).
+
+```bash
+./linux/install.sh
+```
+
+This publishes `betterjoy` (CLI/daemon) and `betterjoy-gui` (Avalonia GUI) to `~/.local/lib/betterjoy`, links launchers into `~/.local/bin`, installs the GNOME desktop entry + icon + `systemd --user` service, and installs `/etc/udev/rules.d/70-betterjoy.rules` (enabling rootless `/dev/uinput` and Nintendo `057e` access).
+
+### Linux Usage
+```bash
+betterjoy doctor              # Verify /dev/uinput, libs, udev rules, Bluetooth, joycond conflict, DSU port
+betterjoy run                 # Start daemon (DSU :26760 + USB/HID + BLE + IPC socket)
+betterjoy status              # Show connected controllers
+betterjoy pair --timeout 15   # Hold SYNC on a Switch 2 controller to pair over BLE
+betterjoy config set SwapAB true
+betterjoy-gui                 # Launch Avalonia desktop app (auto-attaches to daemon or runs in-process)
+```
+
+To run BetterJoy2 automatically on login:
+```bash
+systemctl --user enable --now betterjoy.service
+```
+
+> **Tip:** If `joycond` is installed and running, stop it (`sudo systemctl disable --now joycond`) to avoid duplicate virtual controllers for Switch 1 devices.
+
 # More Info
 Check out the [wiki](https://github.com/Davidobot/BetterJoy/wiki)! There, you'll find all sorts of goodness such as the changelog, description of app settings, the FAQ and Problems page, and info on how to make BetterJoy work with Steam *better*.
 

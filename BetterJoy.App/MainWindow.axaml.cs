@@ -1,0 +1,468 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
+using Avalonia.Threading;
+using BetterJoy.Linux;
+using BetterJoy.Linux.Ipc;
+using BetterJoy.Linux.Switch2.Ble;
+using BetterJoy.Linux.UInput;
+
+namespace BetterJoy.App;
+
+public sealed partial class MainWindow : Window
+{
+    private readonly LinuxDaemonIpcClient _ipcClient = new();
+    private readonly DispatcherTimer _refreshTimer;
+    private readonly StringBuilder _logBuffer = new();
+    private readonly Dictionary<string, Bitmap> _iconCache = [];
+
+    private BetterJoyLinuxEngine? _inProcessEngine;
+    private bool _usingDaemon;
+    private bool _loadingConfig;
+    private bool _shuttingDown;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+
+        _refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.2) };
+        _refreshTimer.Tick += async (_, _) => await RefreshStatusAsync();
+
+        Opened += async (_, _) => await InitializeBackendAsync();
+        Closing += (_, e) =>
+        {
+            if (!_shuttingDown && Application.Current?.ApplicationLifetime is Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime d &&
+                d.ShutdownMode == ShutdownMode.OnExplicitShutdown)
+            {
+                e.Cancel = true;
+                Hide();
+            }
+        };
+    }
+
+    private async Task InitializeBackendAsync()
+    {
+        var daemonStatus = await _ipcClient.TryGetStatusAsync();
+        if (daemonStatus != null)
+        {
+            _usingDaemon = true;
+            ModeBadgeText.Text = "Daemon IPC";
+            AppendLog("Connected to running betterjoy daemon via IPC socket.");
+            RenderStatus(daemonStatus);
+        }
+        else
+        {
+            _usingDaemon = false;
+            ModeBadgeText.Text = "In-Process";
+            _inProcessEngine = new BetterJoyLinuxEngine();
+            _inProcessEngine.LogEmitted += line => Dispatcher.UIThread.Post(() =>
+                AppendLog($"{line.Timestamp:HH:mm:ss} [{line.Level}] {line.Message}"));
+            _inProcessEngine.StateChanged += () => Dispatcher.UIThread.Post(() =>
+            {
+                if (_inProcessEngine != null)
+                {
+                    RenderStatus(_inProcessEngine.GetStatus());
+                }
+            });
+
+            _inProcessEngine.Start();
+            RenderStatus(_inProcessEngine.GetStatus());
+        }
+
+        await LoadConfigIntoUiAsync();
+        _refreshTimer.Start();
+    }
+
+    public async Task ShutdownEngineAsync()
+    {
+        _shuttingDown = true;
+        _refreshTimer.Stop();
+        if (_inProcessEngine != null)
+        {
+            await _inProcessEngine.StopAsync();
+            _inProcessEngine.Dispose();
+            _inProcessEngine = null;
+        }
+    }
+
+    private async Task RefreshStatusAsync()
+    {
+        if (_usingDaemon)
+        {
+            var status = await _ipcClient.TryGetStatusAsync();
+            if (status != null)
+            {
+                RenderStatus(status);
+            }
+            else
+            {
+                DsuStatusText.Text = "Daemon offline";
+            }
+        }
+        else if (_inProcessEngine != null)
+        {
+            RenderStatus(_inProcessEngine.GetStatus());
+        }
+    }
+
+    private void RenderStatus(EngineStatusSnapshot status)
+    {
+        VersionText.Text = status.Version;
+        DsuStatusText.Text = status.MotionServerRunning
+            ? $"DSU: {status.MotionServerEndpoint}"
+            : "DSU: OFF";
+        BtStatusText.Text = status.BluetoothAdapterAvailable
+            ? $"Bluetooth: {status.BluetoothAdapterMac}"
+            : "Bluetooth: no adapter (USB-C active)";
+        ControllerCountText.Text = status.Controllers.Count == 1
+            ? "1 connected"
+            : $"{status.Controllers.Count} connected";
+
+        EmptyStatePanel.IsVisible = status.Controllers.Count == 0;
+        ControllersPanel.Children.Clear();
+
+        foreach (var c in status.Controllers)
+        {
+            ControllersPanel.Children.Add(BuildControllerCard(c));
+        }
+    }
+
+    private Control BuildControllerCard(ControllerSnapshot c)
+    {
+        var icon = LoadControllerIcon(c);
+        var card = new Border
+        {
+            Width = 268,
+            Margin = new Thickness(0, 0, 12, 12),
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(14),
+            Background = new SolidColorBrush(Color.Parse("#222834")),
+            BorderBrush = new SolidColorBrush(Color.Parse(c.IsJoined ? "#3B82F6" : "#313A4C")),
+            BorderThickness = new Thickness(1)
+        };
+
+        var root = new StackPanel { Spacing = 10 };
+        var top = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+        if (icon != null)
+        {
+            top.Children.Add(new Image
+            {
+                Source = icon,
+                Width = 48,
+                Height = 48,
+                Margin = new Thickness(0, 0, 12, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+        }
+
+        var meta = new StackPanel { Spacing = 3 };
+        Grid.SetColumn(meta, 1);
+        meta.Children.Add(new TextBlock
+        {
+            Text = $"P{c.PadId + 1} · {c.Name}",
+            FontWeight = FontWeight.SemiBold,
+            FontSize = 13.5,
+            Foreground = new SolidColorBrush(Color.Parse("#F1F5F9")),
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+
+        var badges = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        badges.Children.Add(MakeChip(c.Transport, "#2F3B52", "#93C5FD"));
+        badges.Children.Add(MakeChip(c.Charging ? $"{c.Battery} ⚡" : c.Battery, "#26332D", "#86EFAC"));
+        if (c.IsJoined) badges.Children.Add(MakeChip("Joined", "#26304A", "#93C5FD"));
+        if (c.HeadsetConnected) badges.Children.Add(MakeChip("3.5mm", "#3C2D47", "#D8B4FE"));
+        meta.Children.Add(badges);
+
+        meta.Children.Add(new TextBlock
+        {
+            Text = c.SerialOrMac,
+            FontSize = 10.5,
+            Foreground = new SolidColorBrush(Color.Parse("#7F8EA6"))
+        });
+
+        top.Children.Add(meta);
+        root.Children.Add(top);
+
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var locateBtn = new Button { Content = "Locate", Classes = { "ghost" }, FontSize = 11, Padding = new Thickness(9, 5) };
+        locateBtn.Click += async (_, _) => await RunActionAsync("locate", c.Path);
+        actions.Children.Add(locateBtn);
+
+        if (c.IsJoycon)
+        {
+            var joinBtn = new Button { Content = c.IsJoined ? "Split" : "Join", Classes = { "ghost" }, FontSize = 11, Padding = new Thickness(9, 5) };
+            joinBtn.Click += async (_, _) => await RunActionAsync("join", c.Path);
+            actions.Children.Add(joinBtn);
+        }
+
+        var dcBtn = new Button { Content = "Disconnect", Classes = { "ghost" }, FontSize = 11, Padding = new Thickness(9, 5) };
+        dcBtn.Click += async (_, _) => await RunActionAsync("disconnect", c.Path);
+        actions.Children.Add(dcBtn);
+
+        root.Children.Add(actions);
+        card.Child = root;
+        return card;
+    }
+
+    private static Border MakeChip(string text, string bgHex, string fgHex) => new()
+    {
+        CornerRadius = new CornerRadius(999),
+        Padding = new Thickness(7, 2),
+        Background = new SolidColorBrush(Color.Parse(bgHex)),
+        Child = new TextBlock
+        {
+            Text = text,
+            FontSize = 10,
+            FontWeight = FontWeight.Medium,
+            Foreground = new SolidColorBrush(Color.Parse(fgHex))
+        }
+    };
+
+    private Bitmap? LoadControllerIcon(ControllerSnapshot c)
+    {
+        var stem = c.Type switch
+        {
+            "Pro" or "Pro2" or "GameCubeNSO" => "pro",
+            "JoyconLeft" or "Joycon2Left" => "jc_left",
+            "JoyconRight" or "Joycon2Right" => "jc_right",
+            "SNES" => "snes",
+            "NES" => "nes",
+            "N64" => "n64",
+            "FamicomI" => "famicom_i",
+            "FamicomII" => "famicom_ii",
+            _ => "pro"
+        };
+        if (c.Charging) stem += "_charging";
+
+        if (_iconCache.TryGetValue(stem, out var cached)) return cached;
+
+        try
+        {
+            using var s = AssetLoader.Open(new Uri($"avares://betterjoy-gui/Assets/Icons/{stem}.png"));
+            var bmp = new Bitmap(s);
+            _iconCache[stem] = bmp;
+            return bmp;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public async Task TriggerPairAsync()
+    {
+        PairButton.IsEnabled = false;
+        PairButton.Content = "Scanning (hold SYNC)...";
+        AppendLog("Starting Switch 2 BLE pairing scan (15s)...");
+        try
+        {
+            string? result;
+            if (_usingDaemon)
+            {
+                var resp = await _ipcClient.CallAsync(new IpcRequest("pair", TimeoutSec: 15));
+                if (!resp.Ok) throw new InvalidOperationException(resp.Error);
+                result = resp.Data?.GetProperty("paired").GetString();
+            }
+            else if (_inProcessEngine != null)
+            {
+                result = await _inProcessEngine.PairSwitch2Async(TimeSpan.FromSeconds(15));
+            }
+            else
+            {
+                result = null;
+            }
+
+            AppendLog(string.IsNullOrEmpty(result)
+                ? "No Switch 2 controller paired within 15 seconds."
+                : $"Paired: {result}");
+        }
+        catch (Exception e)
+        {
+            AppendLog($"BLE pairing error: {e.Message}");
+        }
+        finally
+        {
+            PairButton.IsEnabled = true;
+            PairButton.Content = "Pair Switch 2 (BLE)";
+            await RefreshStatusAsync();
+        }
+    }
+
+    private async void OnPairClicked(object? sender, RoutedEventArgs e) => await TriggerPairAsync();
+
+    private void OnDoctorClicked(object? sender, RoutedEventArgs e)
+    {
+        AppendLog("=== BetterJoy2 Linux Doctor ===");
+        var fd = LinuxUinputNative.Open("/dev/uinput", LinuxUinputNative.O_RDWR | LinuxUinputNative.O_NONBLOCK);
+        if (fd >= 0)
+        {
+            _ = LinuxUinputNative.Close(fd);
+            AppendLog("[OK] /dev/uinput read/write available");
+        }
+        else
+        {
+            AppendLog($"[FAIL] /dev/uinput unavailable (errno {Marshal.GetLastPInvokeError()})");
+        }
+
+        foreach (var lib in new[] { "libhidapi-hidraw.so.0", "libusb-1.0.so.0", "libpulse-simple.so.0" })
+        {
+            if (NativeLibrary.TryLoad(lib, out var h))
+            {
+                NativeLibrary.Free(h);
+                AppendLog($"[OK] {lib}");
+            }
+            else
+            {
+                AppendLog($"[FAIL] {lib} missing");
+            }
+        }
+
+        AppendLog(File.Exists("/etc/udev/rules.d/70-betterjoy.rules")
+            ? "[OK] /etc/udev/rules.d/70-betterjoy.rules installed"
+            : "[WARN] udev rules missing — run linux/install.sh");
+        AppendLog(LinuxBleScanner.HasSystemBluetoothAdapter()
+            ? "[OK] Bluetooth adapter detected"
+            : "[WARN] No Bluetooth adapter in /sys/class/bluetooth (USB-C still works)");
+    }
+
+    private void OnToggleSettingsClicked(object? sender, RoutedEventArgs e)
+        => SettingsPanel.IsVisible = !SettingsPanel.IsVisible;
+
+    private async void OnCopyLogsClicked(object? sender, RoutedEventArgs e)
+    {
+        if (Clipboard != null)
+        {
+            await Clipboard.SetTextAsync(_logBuffer.ToString());
+        }
+    }
+
+    private async Task LoadConfigIntoUiAsync()
+    {
+        _loadingConfig = true;
+        try
+        {
+            IReadOnlyDictionary<string, string>? cfg = null;
+            if (_usingDaemon)
+            {
+                var resp = await _ipcClient.CallAsync(new IpcRequest("config.get"));
+                if (resp.Ok && resp.Data != null)
+                {
+                    cfg = resp.Data.Value.Deserialize<Dictionary<string, string>>();
+                }
+            }
+            else if (_inProcessEngine != null)
+            {
+                cfg = _inProcessEngine.ConfigProvider.GetAll();
+            }
+
+            if (cfg == null) return;
+
+            bool IsTrue(string key) => cfg.TryGetValue(key, out var v) && string.Equals(v, "true", StringComparison.OrdinalIgnoreCase);
+
+            ChkXInput.IsChecked = IsTrue("ShowAsXInput");
+            ChkDs4.IsChecked = IsTrue("ShowAsDS4");
+            ChkHide.IsChecked = IsTrue("UseHidHide");
+            ChkMotion.IsChecked = IsTrue("MotionServer");
+            ChkRumble.IsChecked = IsTrue("EnableRumble");
+            ChkSwapAB.IsChecked = IsTrue("SwapAB");
+            ChkSwapXY.IsChecked = IsTrue("SwapXY");
+            ChkPro2Audio.IsChecked = IsTrue("EnablePro2Audio");
+            ChkPro2Mic.IsChecked = IsTrue("EnablePro2UsbMic");
+            ChkAutoMic.IsChecked = IsTrue("AutoSwitchPro2UsbMic");
+
+            var gyro = cfg.TryGetValue("GyroToJoyOrMouse", out var gv) ? gv : "none";
+            for (var i = 0; i < CmbGyroMode.Items.Count; i++)
+            {
+                if (CmbGyroMode.Items[i] is ComboBoxItem item && string.Equals(item.Content?.ToString(), gyro, StringComparison.OrdinalIgnoreCase))
+                {
+                    CmbGyroMode.SelectedIndex = i;
+                    break;
+                }
+            }
+        }
+        finally
+        {
+            _loadingConfig = false;
+        }
+    }
+
+    private async void OnSettingToggled(object? sender, RoutedEventArgs e)
+    {
+        if (_loadingConfig || sender is not CheckBox cb || cb.Tag is not string key) return;
+        await SetConfigAsync(key, cb.IsChecked == true ? "true" : "false");
+    }
+
+    private async void OnGyroModeChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingConfig || CmbGyroMode.SelectedItem is not ComboBoxItem item || item.Content is not string mode) return;
+        await SetConfigAsync("GyroToJoyOrMouse", mode);
+    }
+
+    private async Task SetConfigAsync(string key, string value)
+    {
+        try
+        {
+            if (_usingDaemon)
+            {
+                _ = await _ipcClient.CallAsync(new IpcRequest("config.set", key, value));
+            }
+            else
+            {
+                _inProcessEngine?.SetConfigValue(key, value);
+            }
+            AppendLog($"Setting updated: {key} = {value}");
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"Failed to update {key}: {ex.Message}");
+        }
+    }
+
+    private async Task RunActionAsync(string method, string path)
+    {
+        try
+        {
+            if (_usingDaemon)
+            {
+                _ = await _ipcClient.CallAsync(new IpcRequest(method, path));
+            }
+            else if (_inProcessEngine != null)
+            {
+                switch (method)
+                {
+                    case "locate": _inProcessEngine.Locate(path); break;
+                    case "join": _inProcessEngine.JoinOrSplit(path); break;
+                    case "disconnect": _inProcessEngine.Disconnect(path); break;
+                }
+            }
+        }
+        catch (Exception e)
+        {
+            AppendLog($"Action {method} failed: {e.Message}");
+        }
+        await RefreshStatusAsync();
+    }
+
+    private void AppendLog(string line)
+    {
+        _logBuffer.AppendLine(line);
+        if (_logBuffer.Length > 24000)
+        {
+            _logBuffer.Remove(0, 8000);
+        }
+        LogTextBox.Text = _logBuffer.ToString();
+        LogScroller.ScrollToEnd();
+    }
+}
