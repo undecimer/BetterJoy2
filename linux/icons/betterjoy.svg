@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <path id="controller-body" d="M 128 57
+      C 155 57 183 59 201 65
+      C 219 71 230 85 236 112
+      L 243 156
+      C 247 185 239 206 223 209
+      C 208 212 197 203 190 186
+      L 182 167
+      C 178 159 172 155 162 155
+      L 94 155
+      C 84 155 78 159 74 167
+      L 66 186
+      C 59 203 48 212 33 209
+      C 17 206 9 185 13 156
+      L 20 112
+      C 26 85 37 71 55 65
+      C 73 59 101 57 128 57 Z" />
+    <clipPath id="body-clip">
+      <use href="#controller-body" />
+    </clipPath>
+  </defs>
+
+  <!-- Shoulder bumpers (L / R) -->
+  <path d="M 27 81 C 32 58 46 47 71 45 C 83 44 92 45 97 48 L 106 58 L 27 81 Z" fill="#000000" />
+  <path d="M 229 81 C 224 58 210 47 185 45 C 173 44 164 45 159 48 L 150 58 L 229 81 Z" fill="#000000" />
+
+  <!-- White body base + Joy-Con colored grips clipped inside -->
+  <g clip-path="url(#body-clip)">
+    <rect x="0" y="0" width="256" height="256" fill="#FFFFFF" />
+    <!-- Left coral-red grip -->
+    <path d="M 0 128 C 28 131 50 142 64 160 C 74 173 80 190 84 224 L 0 224 Z" fill="#FF453A" />
+    <!-- Right cyan-blue grip -->
+    <path d="M 256 128 C 228 131 206 142 192 160 C 182 173 176 190 172 224 L 256 224 Z" fill="#00B8EB" />
+  </g>
+
+  <!-- Bold black controller outline -->
+  <use href="#controller-body" fill="none" stroke="#000000" stroke-width="10" stroke-linejoin="round" stroke-linecap="round" />
+
+  <!-- Left analog stick -->
+  <circle cx="57" cy="94" r="17.5" fill="#707070" stroke="#000000" stroke-width="7" />
+
+  <!-- Right analog stick -->
+  <circle cx="163" cy="126" r="17.5" fill="#707070" stroke="#000000" stroke-width="7" />
+
+  <!-- D-pad -->
+  <g fill="#000000">
+    <rect x="81" y="109" width="13.5" height="39" rx="3" />
+    <rect x="68" y="121.5" width="39" height="13.5" rx="3" />
+  </g>
+
+  <!-- Center buttons (-, Capture, Home, +) -->
+  <g fill="#000000">
+    <circle cx="96.5" cy="76" r="4.8" />
+    <rect x="106.5" y="90" width="10" height="10" rx="2.2" />
+    <circle cx="145.5" cy="95" r="4.8" />
+    <circle cx="158.5" cy="76" r="4.8" />
+  </g>
+
+  <!-- Face buttons (X, Y, A, B diamond) -->
+  <g fill="#000000">
+    <circle cx="195" cy="78" r="8.5" />
+    <circle cx="195" cy="112" r="8.5" />
+    <circle cx="177" cy="95" r="8.5" />
+    <circle cx="213" cy="95" r="8.5" />
+  </g>
+</svg>

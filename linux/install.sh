@@ -7,7 +7,9 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 INSTALL_DIR="$HOME/.local/lib/betterjoy"
 BIN_DIR="$HOME/.local/bin"
 APPS_DIR="$HOME/.local/share/applications"
-ICON_DIR="$HOME/.local/share/icons/hicolor/256x256/apps"
+ICON_PNG_DIR="$HOME/.local/share/icons/hicolor/256x256/apps"
+ICON_SVG_APPS_DIR="$HOME/.local/share/icons/hicolor/scalable/apps"
+ICON_SVG_STATUS_DIR="$HOME/.local/share/icons/hicolor/scalable/status"
 SYSTEMD_DIR="$HOME/.config/systemd/user"
 INSTALL_UDEV=1
 
@@ -24,7 +26,7 @@ dotnet publish "$REPO_ROOT/BetterJoy.Linux/BetterJoy.Linux.csproj" -c Release -o
 echo "==> Publishing BetterJoy2 Avalonia GUI..."
 dotnet publish "$REPO_ROOT/BetterJoy.App/BetterJoy.App.csproj" -c Release -o "$INSTALL_DIR" --no-self-contained
 
-mkdir -p "$BIN_DIR" "$APPS_DIR" "$ICON_DIR" "$SYSTEMD_DIR"
+mkdir -p "$BIN_DIR" "$APPS_DIR" "$ICON_PNG_DIR" "$ICON_SVG_APPS_DIR" "$ICON_SVG_STATUS_DIR" "$SYSTEMD_DIR"
 
 cat > "$BIN_DIR/betterjoy" <<EOF
 #!/usr/bin/env bash
@@ -38,9 +40,12 @@ exec dotnet "$INSTALL_DIR/betterjoy-gui.dll" "\$@"
 EOF
 chmod +x "$BIN_DIR/betterjoy-gui"
 
-echo "==> Installing desktop entry, icon, and user systemd unit..."
+echo "==> Installing desktop entry, icons, and user systemd unit..."
 sed "s|__HOME__|$HOME|g" "$SCRIPT_DIR/betterjoy.desktop" > "$APPS_DIR/betterjoy.desktop"
-cp "$REPO_ROOT/BetterJoy/Icons/pro.png" "$ICON_DIR/betterjoy.png"
+cp "$SCRIPT_DIR/icons/betterjoy.png" "$ICON_PNG_DIR/betterjoy.png"
+cp "$SCRIPT_DIR/icons/betterjoy.svg" "$ICON_SVG_APPS_DIR/betterjoy.svg"
+cp "$SCRIPT_DIR/icons/betterjoy-symbolic.svg" "$ICON_SVG_STATUS_DIR/betterjoy-symbolic.svg"
+cp "$SCRIPT_DIR/icons/betterjoy-symbolic.svg" "$ICON_SVG_APPS_DIR/betterjoy-symbolic.svg"
 cp "$SCRIPT_DIR/systemd/betterjoy.service" "$SYSTEMD_DIR/betterjoy.service"
 
 if command -v update-desktop-database >/dev/null 2>&1; then

@@ -13,7 +13,7 @@ BUNDLE_DIR="$OUT_ROOT/$PKG_NAME"
 LIB_DIR="$BUNDLE_DIR/lib"
 
 rm -rf "$BUNDLE_DIR" "$OUT_ROOT/${PKG_NAME}.tar.gz" "$OUT_ROOT/${PKG_NAME}.tar.gz.sha256"
-mkdir -p "$LIB_DIR" "$BUNDLE_DIR/udev" "$BUNDLE_DIR/systemd"
+mkdir -p "$LIB_DIR" "$BUNDLE_DIR/udev" "$BUNDLE_DIR/systemd" "$BUNDLE_DIR/icons"
 
 echo "==> Publishing BetterJoy2 CLI/daemon (linux-x64 self-contained)..."
 dotnet publish "$REPO_ROOT/BetterJoy.Linux/BetterJoy.Linux.csproj" \
@@ -48,7 +48,9 @@ cp "$SCRIPT_DIR/udev/70-betterjoy.rules" "$BUNDLE_DIR/udev/70-betterjoy.rules"
 cp "$SCRIPT_DIR/udev/99-betterjoy-uinput.rules" "$BUNDLE_DIR/udev/99-betterjoy-uinput.rules"
 cp "$SCRIPT_DIR/systemd/betterjoy.service" "$BUNDLE_DIR/systemd/betterjoy.service"
 cp "$SCRIPT_DIR/betterjoy.desktop" "$BUNDLE_DIR/betterjoy.desktop"
-cp "$REPO_ROOT/BetterJoy/Icons/pro.png" "$BUNDLE_DIR/betterjoy.png"
+cp "$SCRIPT_DIR/icons/betterjoy.svg" "$BUNDLE_DIR/icons/betterjoy.svg"
+cp "$SCRIPT_DIR/icons/betterjoy.png" "$BUNDLE_DIR/icons/betterjoy.png"
+cp "$SCRIPT_DIR/icons/betterjoy-symbolic.svg" "$BUNDLE_DIR/icons/betterjoy-symbolic.svg"
 cp "$REPO_ROOT/LICENSE" "$BUNDLE_DIR/LICENSE"
 cp "$REPO_ROOT/NOTICE" "$BUNDLE_DIR/NOTICE"
 cp "$REPO_ROOT/README.md" "$BUNDLE_DIR/README.md"
@@ -62,7 +64,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INSTALL_DIR="$HOME/.local/lib/betterjoy"
 BIN_DIR="$HOME/.local/bin"
 APPS_DIR="$HOME/.local/share/applications"
-ICON_DIR="$HOME/.local/share/icons/hicolor/256x256/apps"
+ICON_PNG_DIR="$HOME/.local/share/icons/hicolor/256x256/apps"
+ICON_SVG_APPS_DIR="$HOME/.local/share/icons/hicolor/scalable/apps"
+ICON_SVG_STATUS_DIR="$HOME/.local/share/icons/hicolor/scalable/status"
 SYSTEMD_DIR="$HOME/.config/systemd/user"
 INSTALL_UDEV=1
 
@@ -75,14 +79,17 @@ done
 
 echo "==> Installing BetterJoy2 binaries to $INSTALL_DIR..."
 rm -rf "$INSTALL_DIR"
-mkdir -p "$INSTALL_DIR" "$BIN_DIR" "$APPS_DIR" "$ICON_DIR" "$SYSTEMD_DIR"
+mkdir -p "$INSTALL_DIR" "$BIN_DIR" "$APPS_DIR" "$ICON_PNG_DIR" "$ICON_SVG_APPS_DIR" "$ICON_SVG_STATUS_DIR" "$SYSTEMD_DIR"
 cp -a "$SCRIPT_DIR/lib/." "$INSTALL_DIR/"
 ln -sf "$INSTALL_DIR/betterjoy" "$BIN_DIR/betterjoy"
 ln -sf "$INSTALL_DIR/betterjoy-gui" "$BIN_DIR/betterjoy-gui"
 
-echo "==> Installing desktop entry, icon, and user systemd unit..."
+echo "==> Installing desktop entry, icons, and user systemd unit..."
 sed "s|__HOME__|$HOME|g" "$SCRIPT_DIR/betterjoy.desktop" > "$APPS_DIR/betterjoy.desktop"
-cp "$SCRIPT_DIR/betterjoy.png" "$ICON_DIR/betterjoy.png"
+cp "$SCRIPT_DIR/icons/betterjoy.png" "$ICON_PNG_DIR/betterjoy.png"
+cp "$SCRIPT_DIR/icons/betterjoy.svg" "$ICON_SVG_APPS_DIR/betterjoy.svg"
+cp "$SCRIPT_DIR/icons/betterjoy-symbolic.svg" "$ICON_SVG_STATUS_DIR/betterjoy-symbolic.svg"
+cp "$SCRIPT_DIR/icons/betterjoy-symbolic.svg" "$ICON_SVG_APPS_DIR/betterjoy-symbolic.svg"
 cp "$SCRIPT_DIR/systemd/betterjoy.service" "$SYSTEMD_DIR/betterjoy.service"
 
 if command -v update-desktop-database >/dev/null 2>&1; then

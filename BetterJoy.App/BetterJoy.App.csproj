@@ -29,5 +29,8 @@
     <ItemGroup>
         <AvaloniaResource Include="..\BetterJoy\Icons\*.png" Link="Assets\Icons\%(Filename)%(Extension)" />
         <AvaloniaResource Include="..\BetterJoy\Icons\betterjoy_icon.ico" Link="Assets\Icons\betterjoy_icon.ico" />
+        <AvaloniaResource Include="..\linux\icons\betterjoy.png" Link="Assets\Icons\betterjoy.png" />
+        <AvaloniaResource Include="..\linux\icons\betterjoy-tray-symbolic.png" Link="Assets\Icons\betterjoy-tray-symbolic.png" />
+        <Content Include="..\linux\icons\betterjoy-symbolic.svg" Link="icons\betterjoy-symbolic.svg" CopyToOutputDirectory="PreserveNewest" />
     </ItemGroup>
 </Project>
