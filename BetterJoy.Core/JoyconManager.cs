@@ -789,7 +789,7 @@ public class JoyconManager
             _logger?.Log("Could not deregister the device notifications callback.", e);
         }
 
-        await _devicesNotificationTask;
+        await _devicesNotificationTask.ConfigureAwait(false);
 
         foreach (var controller in Controllers)
         {

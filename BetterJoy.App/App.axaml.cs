@@ -24,10 +24,11 @@ public sealed class App : Application
             _mainWindow = new MainWindow();
             desktop.MainWindow = _mainWindow;
             desktop.ShutdownMode = ShutdownMode.OnMainWindowClose;
+            _mainWindow.Closing += (_, _) => DisposeTrayIcon();
             desktop.ShutdownRequested += (_, _) =>
             {
+                DisposeTrayIcon();
                 _mainWindow.ShutdownEngineSync();
-                _trayIcon?.Dispose();
             };
 
             try
@@ -38,14 +39,18 @@ public sealed class App : Application
                 var pairItem = new NativeMenuItem("Pair Switch 2 (BLE)");
                 pairItem.Click += (_, _) => { ShowMainWindow(); _ = _mainWindow.TriggerPairAsync(); };
                 var quitItem = new NativeMenuItem("Quit");
-                quitItem.Click += (_, _) => desktop.Shutdown();
+                quitItem.Click += (_, _) =>
+                {
+                    DisposeTrayIcon();
+                    desktop.Shutdown();
+                };
 
                 menu.Add(showItem);
                 menu.Add(pairItem);
                 menu.Add(new NativeMenuItemSeparator());
                 menu.Add(quitItem);
 
-                using var iconStream = AssetLoader.Open(new Uri("avares://betterjoy-gui/Assets/Icons/betterjoy_icon.ico"));
+                using var iconStream = AssetLoader.Open(new Uri("avares://betterjoy-gui/Assets/Icons/betterjoy-tray-symbolic.png"));
                 _trayIcon = new TrayIcon
                 {
                     ToolTipText = "BetterJoy2",
@@ -54,6 +59,7 @@ public sealed class App : Application
                     IsVisible = true
                 };
                 _trayIcon.Clicked += (_, _) => ShowMainWindow();
+                LinuxTrayIconHelper.ApplySymbolicIcon(_trayIcon, "betterjoy-symbolic");
             }
             catch
             {
@@ -62,6 +68,13 @@ public sealed class App : Application
         }
 
         base.OnFrameworkInitializationCompleted();
+    }
+
+    private void DisposeTrayIcon()
+    {
+        var tray = _trayIcon;
+        _trayIcon = null;
+        LinuxTrayIconHelper.DisposeSafely(tray);
     }
 
     private void ShowMainWindow()

@@ -115,10 +115,10 @@ public sealed class LinuxBleScanner : IDisposable
             if (_conn == null)
             {
                 _conn = new Connection(Address.System!);
-                await _conn.ConnectAsync();
+                await _conn.ConnectAsync().ConfigureAwait(false);
             }
 
-            var objects = await _conn.CallMethodAsync(CreateGetManagedObjectsMessage(_conn), (m, _) => ReadAdapterInfo(m));
+            var objects = await _conn.CallMethodAsync(CreateGetManagedObjectsMessage(_conn), (m, _) => ReadAdapterInfo(m)).ConfigureAwait(false);
             if (objects.Path == null || objects.Mac == null)
             {
                 return false;
@@ -232,7 +232,8 @@ public sealed class LinuxBleScanner : IDisposable
             (Message m, object? _) => ReadInterfacesAdded(m),
             (Exception? _, object? __, object? ___, object? ____) => { },
             readerState: null,
-            flags: ObserverFlags.None);
+            emitOnCapturedContext: false,
+            flags: ObserverFlags.None).ConfigureAwait(false);
 
         _propsSub ??= await _conn.AddMatchAsync(
             new MatchRule
@@ -245,17 +246,18 @@ public sealed class LinuxBleScanner : IDisposable
             (Message m, object? _) => ReadPropertiesChanged(m),
             (Exception? _, object? __, object? ___, object? ____) => { },
             readerState: null,
-            flags: ObserverFlags.None);
+            emitOnCapturedContext: false,
+            flags: ObserverFlags.None).ConfigureAwait(false);
 
         try
         {
-            await _conn.CallMethodAsync(CreateSetDiscoveryFilterMessage(_conn, _adapterPath));
+            await _conn.CallMethodAsync(CreateSetDiscoveryFilterMessage(_conn, _adapterPath)).ConfigureAwait(false);
         }
         catch { }
 
         try
         {
-            await _conn.CallMethodAsync(CreateAdapterCallMessage(_conn, _adapterPath, "StartDiscovery"));
+            await _conn.CallMethodAsync(CreateAdapterCallMessage(_conn, _adapterPath, "StartDiscovery")).ConfigureAwait(false);
             _discovering = true;
         }
         catch (Exception e)
@@ -274,9 +276,9 @@ public sealed class LinuxBleScanner : IDisposable
     public async Task RestartDiscoveryAsync(CancellationToken ct = default)
     {
         if (!AdapterAvailable) return;
-        await StopDiscoveryAsync();
-        await Task.Delay(150, ct);
-        await StartDiscoveryAsync(ct);
+        await StopDiscoveryAsync().ConfigureAwait(false);
+        await Task.Delay(150, ct).ConfigureAwait(false);
+        await StartDiscoveryAsync(ct).ConfigureAwait(false);
     }
 
     public async Task StopDiscoveryAsync()
@@ -286,7 +288,7 @@ public sealed class LinuxBleScanner : IDisposable
 
         try
         {
-            await _conn.CallMethodAsync(CreateAdapterCallMessage(_conn, _adapterPath, "StopDiscovery"));
+            await _conn.CallMethodAsync(CreateAdapterCallMessage(_conn, _adapterPath, "StopDiscovery")).ConfigureAwait(false);
         }
         catch { }
     }

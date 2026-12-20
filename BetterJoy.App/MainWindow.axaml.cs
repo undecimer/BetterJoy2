@@ -30,6 +30,8 @@ public sealed partial class MainWindow : Window
 
     private BetterJoyLinuxEngine? _inProcessEngine;
     private LinuxDaemonIpcServer? _inProcessIpc;
+    private Action<LogLine>? _logEmittedHandler;
+    private Action? _stateChangedHandler;
     private bool _usingDaemon;
     private bool _loadingConfig;
     private bool _shuttingDown;
@@ -60,15 +62,30 @@ public sealed partial class MainWindow : Window
             _usingDaemon = false;
             ModeBadgeText.Text = "In-Process";
             _inProcessEngine = new BetterJoyLinuxEngine();
-            _inProcessEngine.LogEmitted += line => Dispatcher.UIThread.Post(() =>
-                AppendLog($"{line.Timestamp:HH:mm:ss} [{line.Level}] {line.Message}"));
-            _inProcessEngine.StateChanged += () => Dispatcher.UIThread.Post(() =>
+            _logEmittedHandler = line =>
             {
-                if (_inProcessEngine != null)
+                if (_shuttingDown) return;
+                Dispatcher.UIThread.Post(() =>
                 {
-                    RenderStatus(_inProcessEngine.GetStatus());
-                }
-            });
+                    if (_shuttingDown) return;
+                    AppendLog($"{line.Timestamp:HH:mm:ss} [{line.Level}] {line.Message}");
+                });
+            };
+            _stateChangedHandler = () =>
+            {
+                if (_shuttingDown) return;
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (_shuttingDown) return;
+                    var engine = _inProcessEngine;
+                    if (engine != null)
+                    {
+                        RenderStatus(engine.GetStatus());
+                    }
+                });
+            };
+            _inProcessEngine.LogEmitted += _logEmittedHandler;
+            _inProcessEngine.StateChanged += _stateChangedHandler;
 
             _inProcessEngine.Start();
             try
@@ -94,11 +111,14 @@ public sealed partial class MainWindow : Window
         _refreshTimer.Stop();
         try { _inProcessIpc?.Dispose(); } catch { }
         _inProcessIpc = null;
-        if (_inProcessEngine != null)
+        var engine = _inProcessEngine;
+        _inProcessEngine = null;
+        if (engine != null)
         {
-            try { _inProcessEngine.StopAsync().GetAwaiter().GetResult(); } catch { }
-            _inProcessEngine.Dispose();
-            _inProcessEngine = null;
+            if (_logEmittedHandler != null) engine.LogEmitted -= _logEmittedHandler;
+            if (_stateChangedHandler != null) engine.StateChanged -= _stateChangedHandler;
+            try { Task.Run(() => engine.StopAsync()).Wait(TimeSpan.FromSeconds(5)); } catch { }
+            try { engine.Dispose(); } catch { }
         }
     }
 
@@ -124,6 +144,7 @@ public sealed partial class MainWindow : Window
 
     private void RenderStatus(EngineStatusSnapshot status)
     {
+        if (_shuttingDown) return;
         VersionText.Text = status.Version;
         DsuStatusText.Text = status.MotionServerRunning
             ? $"DSU: {status.MotionServerEndpoint}"
@@ -465,6 +486,7 @@ public sealed partial class MainWindow : Window
 
     private void AppendLog(string line)
     {
+        if (_shuttingDown) return;
         _logBuffer.AppendLine(line);
         if (_logBuffer.Length > 24000)
         {

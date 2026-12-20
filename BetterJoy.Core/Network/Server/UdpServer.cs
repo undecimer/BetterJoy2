@@ -740,7 +740,7 @@ public class UdpServer
         _channelSendData.Writer.Complete();
         _udpSock.Close();
 
-        await Task.WhenAll(_receiveTask, _sendTask);
+        await Task.WhenAll(_receiveTask, _sendTask).ConfigureAwait(false);
         _ctsTransfers.Dispose();
 
         _clients.Clear();

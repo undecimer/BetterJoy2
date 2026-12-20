@@ -199,12 +199,12 @@ public sealed class BetterJoyLinuxEngine : IControllerUiHost, IDisposable
 
         if (_manager != null)
         {
-            await _manager.Stop();
+            await _manager.Stop().ConfigureAwait(false);
         }
 
         if (_udpServer != null)
         {
-            await _udpServer.Stop();
+            await _udpServer.Stop().ConfigureAwait(false);
         }
 
         _evdevGrabber.UnhideAll();
@@ -339,7 +339,7 @@ public sealed class BetterJoyLinuxEngine : IControllerUiHost, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        try { StopAsync().GetAwaiter().GetResult(); } catch { }
+        try { Task.Run(StopAsync).Wait(TimeSpan.FromSeconds(5)); } catch { }
         _evdevGrabber.Dispose();
         _hotplugMonitor.Dispose();
         _injector.Dispose();
