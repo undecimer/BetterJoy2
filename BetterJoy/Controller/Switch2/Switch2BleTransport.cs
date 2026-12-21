@@ -4,6 +4,7 @@ using System.Linq;
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Threading;
 using System.Threading.Tasks;
+using BetterJoy.Hardware.Data;
 using BetterJoy.Logging;
 using Windows.Devices.Bluetooth;
 using Windows.Devices.Bluetooth.GenericAttributeProfile;
@@ -48,6 +49,9 @@ internal sealed class Switch2BleTransport : ISwitch2Transport
     private CancellationTokenSource? _rumbleCts;
     private Task? _rumbleTask;
     private volatile bool _rumbleOn;
+    private SwitchHdRumbleStereo _latestHdRumble = SwitchHdRumbleStereo.Neutral;
+    private bool _useHdRumble;
+    private readonly object _rumbleStateLock = new();
     private volatile bool _headsetConnected;
     private long _lastAudioWriteTicks;
     private int _silenceCount = 3;
@@ -233,7 +237,16 @@ internal sealed class Switch2BleTransport : ISwitch2Transport
                     continue;
                 }
 
-                var active = _rumbleOn;
+                bool active;
+                bool useHd;
+                SwitchHdRumbleStereo hd;
+                lock (_rumbleStateLock)
+                {
+                    active = _rumbleOn;
+                    useHd = _useHdRumble;
+                    hd = _latestHdRumble;
+                }
+
                 if (!active)
                 {
                     if (Interlocked.Increment(ref _silenceCount) > 3)
@@ -246,9 +259,11 @@ internal sealed class Switch2BleTransport : ISwitch2Transport
                     Volatile.Write(ref _silenceCount, 0);
                 }
 
-                await WriteCharNoResponseAsync(
-                    rumbleTarget,
-                    Ns2Protocol.BuildBleRumblePayload(_productId, _rumbleCounter++, active));
+                var payload = useHd
+                    ? Ns2Protocol.BuildBleHdRumblePayload(_productId, _rumbleCounter++, active ? hd : SwitchHdRumbleStereo.Neutral)
+                    : Ns2Protocol.BuildBleRumblePayload(_productId, _rumbleCounter++, active);
+
+                await WriteCharNoResponseAsync(rumbleTarget, payload);
 
                 var delayMs = Environment.TickCount64 - Volatile.Read(ref _lastAudioWriteTicks) < 200 ? 30 : 15;
                 await Task.Delay(delayMs, ct).ConfigureAwait(false);
@@ -480,8 +495,13 @@ internal sealed class Switch2BleTransport : ISwitch2Transport
 
     public void SetRumble(bool on)
     {
-        var wasOn = _rumbleOn;
-        _rumbleOn = on;
+        bool wasOn;
+        lock (_rumbleStateLock)
+        {
+            wasOn = _rumbleOn;
+            _useHdRumble = false;
+            _rumbleOn = on;
+        }
         if (on)
         {
             Volatile.Write(ref _silenceCount, 0);
@@ -493,10 +513,35 @@ internal sealed class Switch2BleTransport : ISwitch2Transport
 
         if (_rumbleWake.CurrentCount == 0)
         {
-            try
-            {
-                _rumbleWake.Release();
-            }
+            try { _rumbleWake.Release(); }
+            catch (SemaphoreFullException) { }
+            catch (ObjectDisposedException) { }
+        }
+    }
+
+    public void SetHdRumble(SwitchHdRumbleStereo stereo)
+    {
+        var active = !stereo.IsSilent;
+        bool wasOn;
+        lock (_rumbleStateLock)
+        {
+            wasOn = _rumbleOn;
+            _useHdRumble = true;
+            _latestHdRumble = stereo;
+            _rumbleOn = active;
+        }
+        if (active)
+        {
+            Volatile.Write(ref _silenceCount, 0);
+        }
+        else if (!wasOn)
+        {
+            return;
+        }
+
+        if (_rumbleWake.CurrentCount == 0)
+        {
+            try { _rumbleWake.Release(); }
             catch (SemaphoreFullException) { }
             catch (ObjectDisposedException) { }
         }

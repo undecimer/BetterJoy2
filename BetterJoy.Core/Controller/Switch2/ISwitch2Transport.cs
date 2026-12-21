@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using BetterJoy.Hardware.Data;
 
 namespace BetterJoy.Controller.Switch2;
 
@@ -54,8 +55,11 @@ public interface ISwitch2Transport : IDisposable
     /// <summary>Reads controller memory (command 02:04); returns the payload.</summary>
     Task<byte[]> ReadMemoryAsync(int length, uint address, CancellationToken ct);
 
-    /// <summary>Sets simple rumble state (implemented on BLE; USB support pending).</summary>
+    /// <summary>Sets simple rumble state.</summary>
     void SetRumble(bool on);
+
+    /// <summary>Sets proportional dual-band stereo HD Rumble 2 state.</summary>
+    void SetHdRumble(SwitchHdRumbleStereo stereo) => SetRumble(!stereo.IsSilent);
 
     /// <summary>Sets the player LED pattern.</summary>
     Task SetPlayerLedAsync(int padId, CancellationToken ct);

@@ -220,6 +220,11 @@ public class JoyconManager
 
     private void OnDeviceConnected(DeviceInfo info)
     {
+        if (RuntimeContext.VirtualDeviceFilter?.Invoke(info) == true)
+        {
+            return;
+        }
+
         if (GetControllerByPath(info.Path) != null)
         {
             return;
@@ -840,14 +845,34 @@ public class JoyconManager
             return false;
         }
 
+        var leftController = controller.IsLeft ? controller : otherController;
+        var rightController = controller.IsLeft ? otherController : controller;
+
         controller.Other = otherController;
         otherController.Other = controller;
+
+        // Synchronize per-controller output mode across the joined Joy-Con pair (preferring Left's override if set).
+        var pairOverride = leftController.OutputModeOverride ?? rightController.OutputModeOverride;
+        if (leftController.OutputModeOverride != pairOverride || rightController.OutputModeOverride != pairOverride)
+        {
+            leftController.Config.OutputModeOverride = pairOverride;
+            rightController.Config.OutputModeOverride = pairOverride;
+            Config.ControllerModeStore.SetOverride(leftController.SerialOrMac, pairOverride);
+            Config.ControllerModeStore.SetOverride(rightController.SerialOrMac, pairOverride);
+        }
 
         controller.RequestSetLEDByPadID();
         otherController.RequestSetLEDByPadID();
 
-        var rightController = controller.IsLeft ? otherController : controller;
         rightController.DisconnectViGEm();
+        try
+        {
+            leftController.ConnectViGEm();
+        }
+        catch
+        {
+            // Retry mechanism handles transient virtual pad errors
+        }
 
         return true;
     }

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Windows.Forms;
 using BetterJoy.Controller.Mapping;
+using BetterJoy.Controller.Mapping.Viiper;
 using BetterJoy.Controller.Switch2;
 using BetterJoy.Exceptions;
 using BetterJoy.Logging;
@@ -23,6 +24,12 @@ internal sealed class WindowsVirtualGamepadFactory : IVirtualGamepadFactory
         => vendorId.HasValue && productId.HasValue
             ? new OutputControllerDualShock4(vendorId.Value, productId.Value)
             : new OutputControllerDualShock4();
+
+    public IOutputControllerDualSense CreateDualSense(ushort? vendorId = null, ushort? productId = null, string? name = null, string? mac = null)
+        => new ViiperOutputControllerDualSense(vendorId, productId);
+
+    public IOutputControllerSwitchPro CreateSwitchPro(ushort? vendorId = null, ushort? productId = null, string? name = null, string? mac = null)
+        => new ViiperOutputControllerSwitchPro(vendorId, productId);
 }
 
 internal sealed class WindowsInputInjector : IInputInjector

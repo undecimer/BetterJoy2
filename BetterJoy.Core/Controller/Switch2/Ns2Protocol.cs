@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using BetterJoy.Hardware.Data;
 
 namespace BetterJoy.Controller.Switch2;
 
@@ -198,6 +199,16 @@ public static class Ns2Protocol
         }
     }
 
+    private static void WriteMotorBlock(Span<byte> dest, int counter, in SwitchHdRumbleFrame frame)
+    {
+        dest[0] = (byte)(0x50 | (counter & 0x0F));
+        var (lfFreq, lfAmp, hfFreq, hfAmp) = SwitchHdRumbleCodec.ToSwitch2Params(frame);
+        for (var slot = 0; slot < 3; slot++)
+        {
+            EncodeVibrationFrame(lfFreq, lfAmp, hfFreq, hfAmp, dest.Slice(1 + (slot * 5), 5));
+        }
+    }
+
     /// <summary>
     /// Builds a BLE rumble payload for the given Switch 2 product:
     /// Pro 2 (33B: 0x00 + L(16) + R(16)), Joy-Con 2 (17B: 0x00 + 16B),
@@ -223,6 +234,30 @@ public static class Ns2Protocol
         return jcPayload;
     }
 
+    public static byte[] BuildBleHdRumblePayload(ushort productId, int counter, in SwitchHdRumbleStereo stereo)
+    {
+        if (productId == PidGameCubeNso)
+        {
+            return BuildCommand(0x0A, 0x02, [!stereo.IsSilent ? (byte)0x01 : (byte)0x00, 0x00, 0x00, 0x00], usb: false);
+        }
+
+        if (productId == PidPro2)
+        {
+            var payload = new byte[33];
+            WriteMotorBlock(payload.AsSpan(1, 16), counter, stereo.Left);
+            WriteMotorBlock(payload.AsSpan(17, 16), counter, stereo.Right);
+            return payload;
+        }
+
+        var jcFrame = IsLeftJoyconPid(productId) ? stereo.Left : stereo.Right;
+        var jcPayload = new byte[17];
+        WriteMotorBlock(jcPayload.AsSpan(1, 16), counter, jcFrame);
+        return jcPayload;
+    }
+
+    private static bool IsLeftJoyconPid(ushort productId)
+        => productId is PidJoycon2Left or BlePnpJoycon2Left;
+
     /// <summary>
     /// Builds Pro Controller 2 USB HID output report 0x02 (43 bytes = 1 + 0x2A).
     /// </summary>
@@ -232,6 +267,15 @@ public static class Ns2Protocol
         report[0] = 0x02;
         WriteMotorBlock(report.AsSpan(1, 16), counter, rumbleOn);
         WriteMotorBlock(report.AsSpan(17, 16), counter, rumbleOn);
+        return report;
+    }
+
+    public static byte[] BuildUsbPro2HdRumbleReport(int counter, in SwitchHdRumbleStereo stereo)
+    {
+        var report = new byte[UsbOutputReportSize];
+        report[0] = 0x02;
+        WriteMotorBlock(report.AsSpan(1, 16), counter, stereo.Left);
+        WriteMotorBlock(report.AsSpan(17, 16), counter, stereo.Right);
         return report;
     }
 

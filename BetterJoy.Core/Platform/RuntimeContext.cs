@@ -23,6 +23,7 @@ public static class RuntimeContext
     public static IDeviceHider DeviceHider { get; set; } = NullDeviceHider.Instance;
     public static ISwitch2PlatformProvider Switch2Platform { get; set; } = NullSwitch2PlatformProvider.Instance;
     public static IConfigProvider ConfigProvider { get; set; } = AppConfigProvider.Instance;
+    public static Func<BetterJoy.HIDApi.Native.DeviceInfo, bool>? VirtualDeviceFilter { get; set; }
 
     /// <summary>
     /// Platform default keycode for the Capture button (e.g. PrintScreen).

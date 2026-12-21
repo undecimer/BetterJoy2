@@ -1,3 +1,4 @@
+using BetterJoy.Controller.Mapping;
 using BetterJoy.Logging;
 using System;
 using static BetterJoy.Controller.Joycon;
@@ -11,6 +12,8 @@ public class ControllerConfig : Config
     public bool EnableRumble = true;
     public bool ShowAsXInput = true;
     public bool ShowAsDs4 = false;
+    public string OutputMode = "";
+    public ControllerOutputMode? OutputModeOverride;
     public bool EnablePro2Audio = true;
     public bool EnablePro2UsbMic = true;
     public bool AutoSwitchPro2UsbMic = true;
@@ -55,6 +58,8 @@ public class ControllerConfig : Config
         EnableRumble = config.EnableRumble;
         ShowAsXInput = config.ShowAsXInput;
         ShowAsDs4 = config.ShowAsDs4;
+        OutputMode = config.OutputMode;
+        OutputModeOverride = config.OutputModeOverride;
         EnablePro2Audio = config.EnablePro2Audio;
         EnablePro2UsbMic = config.EnablePro2UsbMic;
         AutoSwitchPro2UsbMic = config.AutoSwitchPro2UsbMic;
@@ -98,6 +103,7 @@ public class ControllerConfig : Config
         TryUpdateSetting("EnableRumble", ref EnableRumble);
         TryUpdateSetting("ShowAsXInput", ref ShowAsXInput);
         TryUpdateSetting("ShowAsDS4", ref ShowAsDs4);
+        TryUpdateSetting("OutputMode", ref OutputMode);
         TryUpdateSetting("EnablePro2Audio", ref EnablePro2Audio);
         TryUpdateSetting("EnablePro2UsbMic", ref EnablePro2UsbMic);
         TryUpdateSetting("AutoSwitchPro2UsbMic", ref AutoSwitchPro2UsbMic);
@@ -133,6 +139,28 @@ public class ControllerConfig : Config
         TryUpdateSetting("AutoPowerOff", ref AutoPowerOff);
         TryUpdateSetting("AllowCalibration", ref AllowCalibration);
     }
+
+    public ControllerOutputMode ResolveGlobalOutputMode()
+    {
+        if (ControllerOutputModeExtensions.TryParse(OutputMode, out var parsed))
+        {
+            return parsed;
+        }
+
+        if (ShowAsDs4 && !ShowAsXInput)
+        {
+            return ControllerOutputMode.DualShock4;
+        }
+
+        if (!ShowAsXInput && !ShowAsDs4)
+        {
+            return ControllerOutputMode.None;
+        }
+
+        return ControllerOutputMode.Xbox360;
+    }
+
+    public ControllerOutputMode EffectiveOutputMode => OutputModeOverride ?? ResolveGlobalOutputMode();
 
     public override ControllerConfig Clone()
     {

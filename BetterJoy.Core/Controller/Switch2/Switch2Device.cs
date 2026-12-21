@@ -82,6 +82,12 @@ public class Switch2Device : IControllerDevice
     public bool IsUSB { get; }
     public IOutputControllerDualShock4 OutDs4 { get; }
     public IOutputControllerXbox360 OutXbox { get; }
+    public IOutputControllerDualSense OutDualSense { get; }
+    public IOutputControllerSwitchPro OutSwitchPro { get; }
+    public ControllerOutputMode EffectiveOutputMode => Config.EffectiveOutputMode;
+    public ControllerOutputMode? OutputModeOverride => Config.OutputModeOverride;
+    private byte _prevHapticLarge;
+    private byte _prevHapticSmall;
     public int PacketCounter { get; set; }
     public int PadId { get; }
     public MacAddress MacAddress { get; private set; } = new();
@@ -149,6 +155,7 @@ public class Switch2Device : IControllerDevice
         _isLeft = type is Joycon.ControllerType.Joycon2Left;
 
         Config = new ControllerConfig(logger);
+        Config.Update();
         _AHRS = new MadgwickAHRS(0.014f, Config.AHRSBeta);
         SerialOrMac = serial;
 
@@ -176,10 +183,16 @@ public class Switch2Device : IControllerDevice
             MacAddress = macAddress;
         }
 
+        Config.OutputModeOverride = ControllerModeStore.GetOverride(SerialOrMac);
+
         OutXbox = RuntimeContext.GamepadFactory.CreateXbox360(name: GetControllerName(), mac: SerialOrMac);
         OutXbox.FeedbackReceived += ReceiveRumble;
         OutDs4 = RuntimeContext.GamepadFactory.CreateDualShock4(name: GetControllerName(), mac: SerialOrMac);
         OutDs4.FeedbackReceived += Ds4_FeedbackReceived;
+        OutDualSense = RuntimeContext.GamepadFactory.CreateDualSense(name: GetControllerName(), mac: SerialOrMac);
+        OutDualSense.FeedbackReceived += DualSense_FeedbackReceived;
+        OutSwitchPro = RuntimeContext.GamepadFactory.CreateSwitchPro(name: GetControllerName(), mac: SerialOrMac);
+        OutSwitchPro.FeedbackReceived += SwitchPro_FeedbackReceived;
 
         _deadZone = StickDeadZoneCalibration.FromConfigLeft(Config);
         _deadZone2 = StickDeadZoneCalibration.FromConfigRight(Config);
@@ -1029,10 +1042,21 @@ public class Switch2Device : IControllerDevice
 
     private void UpdateInput()
     {
+        if (IsJoined && !IsLeft)
+        {
+            if (Other != null && Other.IsDeviceReady)
+            {
+                Other.UpdateInput();
+            }
+            return;
+        }
+
         try
         {
-            OutDs4.UpdateInput(MapToDualShock4Input());
-            OutXbox.UpdateInput(MapToXbox360Input());
+            if (OutXbox.IsConnected()) OutXbox.UpdateInput(MapToXbox360Input());
+            if (OutDs4.IsConnected()) OutDs4.UpdateInput(MapToDualShock4Input());
+            if (OutDualSense.IsConnected()) OutDualSense.UpdateInput(MapToDualSenseInput());
+            if (OutSwitchPro.IsConnected()) OutSwitchPro.UpdateInput(MapToSwitchProInput());
         }
         catch (Exception e)
         {
@@ -1163,10 +1187,179 @@ public class Switch2Device : IControllerDevice
         output.GyroX = (short)Math.Clamp(motion.Gyroscope.Y * 16.384f, short.MinValue, short.MaxValue);
         output.GyroY = (short)Math.Clamp(motion.Gyroscope.Z * 16.384f, short.MinValue, short.MaxValue);
         output.GyroZ = (short)Math.Clamp(motion.Gyroscope.X * 16.384f, short.MinValue, short.MaxValue);
-        output.AccelX = (short)Math.Clamp(motion.Accelerometer.Y * 8000f, short.MinValue, short.MaxValue);
-        output.AccelY = (short)Math.Clamp(-motion.Accelerometer.Z * 8000f, short.MinValue, short.MaxValue);
-        output.AccelZ = (short)Math.Clamp(motion.Accelerometer.X * 8000f, short.MinValue, short.MaxValue);
+        output.AccelX = (short)Math.Clamp(motion.Accelerometer.Y * 8192f, short.MinValue, short.MaxValue);
+        output.AccelY = (short)Math.Clamp(motion.Accelerometer.Z * 8192f, short.MinValue, short.MaxValue);
+        output.AccelZ = (short)Math.Clamp(motion.Accelerometer.X * 8192f, short.MinValue, short.MaxValue);
 
+        return output;
+    }
+
+    public OutputControllerDualSenseInputState MapToDualSenseInput()
+    {
+        var ds4 = MapToDualShock4Input();
+        return new OutputControllerDualSenseInputState
+        {
+            Triangle = ds4.Triangle,
+            Circle = ds4.Circle,
+            Cross = ds4.Cross,
+            Square = ds4.Square,
+            TriggerLeft = ds4.TriggerLeft,
+            TriggerRight = ds4.TriggerRight,
+            ShoulderLeft = ds4.ShoulderLeft,
+            ShoulderRight = ds4.ShoulderRight,
+            Options = ds4.Options,
+            Create = ds4.Share,
+            Ps = ds4.Ps,
+            Touchpad = _buttonsRemapped[(int)Joycon.Button.Minus],
+            MicMute = _buttonsRemapped[(int)Joycon.Button.Chat],
+            ThumbLeft = ds4.ThumbLeft,
+            ThumbRight = ds4.ThumbRight,
+            DPad = ds4.DPad,
+            ThumbLeftX = ds4.ThumbLeftX,
+            ThumbLeftY = ds4.ThumbLeftY,
+            ThumbRightX = ds4.ThumbRightX,
+            ThumbRightY = ds4.ThumbRightY,
+            TriggerLeftValue = ds4.TriggerLeftValue,
+            TriggerRightValue = ds4.TriggerRightValue,
+            GyroX = ds4.GyroX,
+            GyroY = ds4.GyroY,
+            GyroZ = ds4.GyroZ,
+            AccelX = ds4.AccelX,
+            AccelY = ds4.AccelY,
+            AccelZ = ds4.AccelZ,
+            TimestampMicroseconds = Timestamp != 0 ? unchecked((uint)Timestamp) : unchecked((uint)(Environment.TickCount64 * 1000)),
+            BatteryPercent = Battery switch
+            {
+                BatteryLevel.Full => 100,
+                BatteryLevel.Medium => 70,
+                BatteryLevel.Low => 35,
+                BatteryLevel.Critical => 15,
+                BatteryLevel.Empty => 5,
+                _ => 100
+            },
+            Charging = Charging,
+            HasMotion = ds4.HasMotion
+        };
+    }
+
+    public OutputControllerSwitchProInputState MapToSwitchProInput()
+    {
+        var output = new OutputControllerSwitchProInputState();
+        var isJoycon = IsJoycon;
+        var isLeft = _isLeft;
+        var buttons = _buttonsRemapped;
+        var stick = _stick;
+        var stick2 = _stick2;
+
+        if (isJoycon)
+        {
+            if (Other != null)
+            {
+                output.B = buttons[(int)(isLeft ? Joycon.Button.B : Joycon.Button.DpadDown)];
+                output.A = buttons[(int)(isLeft ? Joycon.Button.A : Joycon.Button.DpadRight)];
+                output.Y = buttons[(int)(isLeft ? Joycon.Button.Y : Joycon.Button.DpadLeft)];
+                output.X = buttons[(int)(isLeft ? Joycon.Button.X : Joycon.Button.DpadUp)];
+
+                output.DpadUp = buttons[(int)(isLeft ? Joycon.Button.DpadUp : Joycon.Button.X)];
+                output.DpadDown = buttons[(int)(isLeft ? Joycon.Button.DpadDown : Joycon.Button.B)];
+                output.DpadLeft = buttons[(int)(isLeft ? Joycon.Button.DpadLeft : Joycon.Button.Y)];
+                output.DpadRight = buttons[(int)(isLeft ? Joycon.Button.DpadRight : Joycon.Button.A)];
+
+                output.Capture = buttons[(int)Joycon.Button.Capture];
+                output.Plus = buttons[(int)Joycon.Button.Plus];
+                output.Home = buttons[(int)Joycon.Button.Home];
+                output.Minus = buttons[(int)Joycon.Button.Minus];
+                output.Chat = buttons[(int)Joycon.Button.Chat];
+
+                output.L = buttons[(int)(isLeft ? Joycon.Button.Shoulder1 : Joycon.Button.Shoulder21)];
+                output.R = buttons[(int)(isLeft ? Joycon.Button.Shoulder21 : Joycon.Button.Shoulder1)];
+                output.ZL = buttons[(int)(isLeft ? Joycon.Button.Shoulder2 : Joycon.Button.Shoulder22)];
+                output.ZR = buttons[(int)(isLeft ? Joycon.Button.Shoulder22 : Joycon.Button.Shoulder2)];
+
+                output.StickLeft = buttons[(int)(isLeft ? Joycon.Button.Stick : Joycon.Button.Stick2)];
+                output.StickRight = buttons[(int)(isLeft ? Joycon.Button.Stick2 : Joycon.Button.Stick)];
+            }
+            else
+            {
+                output.B = buttons[(int)(isLeft ? Joycon.Button.DpadLeft : Joycon.Button.DpadRight)];
+                output.A = buttons[(int)(isLeft ? Joycon.Button.DpadDown : Joycon.Button.DpadUp)];
+                output.Y = buttons[(int)(isLeft ? Joycon.Button.DpadUp : Joycon.Button.DpadDown)];
+                output.X = buttons[(int)(isLeft ? Joycon.Button.DpadRight : Joycon.Button.DpadLeft)];
+
+                output.Home = buttons[(int)Joycon.Button.Home];
+                output.Capture = buttons[(int)Joycon.Button.Capture];
+                output.Minus = buttons[(int)Joycon.Button.Minus];
+                output.Plus = buttons[(int)Joycon.Button.Plus];
+                output.Chat = buttons[(int)Joycon.Button.Chat];
+
+                output.L = buttons[(int)Joycon.Button.SL];
+                output.R = buttons[(int)Joycon.Button.SR];
+                output.ZL = buttons[(int)(isLeft ? Joycon.Button.Shoulder2 : Joycon.Button.Shoulder1)];
+                output.ZR = buttons[(int)(isLeft ? Joycon.Button.Shoulder1 : Joycon.Button.Shoulder2)];
+                output.StickLeft = buttons[(int)Joycon.Button.Stick];
+            }
+        }
+        else
+        {
+            output.B = buttons[(int)Joycon.Button.B];
+            output.A = buttons[(int)Joycon.Button.A];
+            output.Y = buttons[(int)Joycon.Button.Y];
+            output.X = buttons[(int)Joycon.Button.X];
+
+            output.DpadUp = buttons[(int)Joycon.Button.DpadUp];
+            output.DpadDown = buttons[(int)Joycon.Button.DpadDown];
+            output.DpadLeft = buttons[(int)Joycon.Button.DpadLeft];
+            output.DpadRight = buttons[(int)Joycon.Button.DpadRight];
+
+            output.Capture = buttons[(int)Joycon.Button.Capture];
+            output.Plus = buttons[(int)Joycon.Button.Plus];
+            output.Home = buttons[(int)Joycon.Button.Home];
+            output.Minus = buttons[(int)Joycon.Button.Minus];
+            output.Chat = buttons[(int)Joycon.Button.Chat];
+            output.GL = buttons[(int)Joycon.Button.Gl];
+            output.GR = buttons[(int)Joycon.Button.Gr];
+
+            output.L = buttons[(int)Joycon.Button.Shoulder1];
+            output.R = buttons[(int)Joycon.Button.Shoulder21];
+            output.ZL = buttons[(int)Joycon.Button.Shoulder2];
+            output.ZR = buttons[(int)Joycon.Button.Shoulder22];
+
+            output.StickLeft = buttons[(int)Joycon.Button.Stick] | buttons[(int)Joycon.Button.Gl];
+            output.StickRight = buttons[(int)Joycon.Button.Stick2] | buttons[(int)Joycon.Button.Gr];
+        }
+
+        static ushort ToSwitch12Bit(float v)
+            => (ushort)Math.Clamp(MathF.Round(2048f + Math.Clamp(v, -1f, 1f) * 1528f), 0f, 4095f);
+
+        var stickX = isJoycon && Other == null ? (isLeft ? -1f : 1f) * stick.Y : stick.X;
+        var stickY = isJoycon && Other == null ? (isLeft ? 1f : -1f) * stick.X : stick.Y;
+
+        output.LeftX = ToSwitch12Bit(stickX);
+        output.LeftY = ToSwitch12Bit(stickY);
+        output.RightX = isJoycon && Other == null ? (ushort)2048 : ToSwitch12Bit(stick2.X);
+        output.RightY = isJoycon && Other == null ? (ushort)2048 : ToSwitch12Bit(stick2.Y);
+
+        var motion = (Other != null && !IsLeft ? Other : this)._motion;
+        output.HasMotion = true;
+        output.AccelX = (short)Math.Clamp(motion.Accelerometer.X * 4096f, short.MinValue, short.MaxValue);
+        output.AccelY = (short)Math.Clamp(motion.Accelerometer.Y * 4096f, short.MinValue, short.MaxValue);
+        output.AccelZ = (short)Math.Clamp(motion.Accelerometer.Z * 4096f, short.MinValue, short.MaxValue);
+        output.GyroX = (short)Math.Clamp(motion.Gyroscope.X * 16.386f, short.MinValue, short.MaxValue);
+        output.GyroY = (short)Math.Clamp(-motion.Gyroscope.Y * 16.386f, short.MinValue, short.MaxValue);
+        output.GyroZ = (short)Math.Clamp(-motion.Gyroscope.Z * 16.386f, short.MinValue, short.MaxValue);
+
+        var baseBatt = Battery switch
+        {
+            BatteryLevel.Full => (byte)0x08,
+            BatteryLevel.Medium => (byte)0x06,
+            BatteryLevel.Low => (byte)0x04,
+            BatteryLevel.Critical => (byte)0x02,
+            BatteryLevel.Empty => (byte)0x00,
+            _ => (byte)0x08
+        };
+        output.BatteryNibble = (byte)(baseBatt | (Charging ? 0x01 : 0x00));
+        output.Charging = Charging;
+        output.IsUsb = IsUSB;
         return output;
     }
 
@@ -1280,18 +1473,53 @@ public class Switch2Device : IControllerDevice
     // ViGEm
     // ------------------------------------------------------------------
 
-    public bool IsViGEmSetup() => OutXbox.IsConnected() || OutDs4.IsConnected();
+    public bool IsViGEmSetup()
+    {
+        if (IsJoined && !IsLeft)
+        {
+            return true;
+        }
+
+        return EffectiveOutputMode switch
+        {
+            ControllerOutputMode.Xbox360 => OutXbox.IsConnected(),
+            ControllerOutputMode.DualShock4 => OutDs4.IsConnected(),
+            ControllerOutputMode.DualSense => OutDualSense.IsConnected(),
+            ControllerOutputMode.SwitchPro => OutSwitchPro.IsConnected(),
+            ControllerOutputMode.None => true,
+            _ => true
+        };
+    }
 
     public void ConnectViGEm()
     {
-        if (Config.ShowAsXInput)
+        if (IsJoined && !IsLeft)
         {
-            OutXbox.Connect();
+            DisconnectViGEm();
+            return;
         }
 
-        if (Config.ShowAsDs4)
+        var mode = EffectiveOutputMode;
+
+        if (mode != ControllerOutputMode.Xbox360 && OutXbox.IsConnected()) OutXbox.Disconnect();
+        if (mode != ControllerOutputMode.DualShock4 && OutDs4.IsConnected()) OutDs4.Disconnect();
+        if (mode != ControllerOutputMode.DualSense && OutDualSense.IsConnected()) OutDualSense.Disconnect();
+        if (mode != ControllerOutputMode.SwitchPro && OutSwitchPro.IsConnected()) OutSwitchPro.Disconnect();
+
+        switch (mode)
         {
-            OutDs4.Connect();
+            case ControllerOutputMode.Xbox360:
+                if (!OutXbox.IsConnected()) OutXbox.Connect();
+                break;
+            case ControllerOutputMode.DualShock4:
+                if (!OutDs4.IsConnected()) OutDs4.Connect();
+                break;
+            case ControllerOutputMode.DualSense:
+                if (!OutDualSense.IsConnected()) OutDualSense.Connect();
+                break;
+            case ControllerOutputMode.SwitchPro:
+                if (!OutSwitchPro.IsConnected()) OutSwitchPro.Connect();
+                break;
         }
     }
 
@@ -1299,6 +1527,40 @@ public class Switch2Device : IControllerDevice
     {
         OutXbox.Disconnect();
         OutDs4.Disconnect();
+        OutDualSense.Disconnect();
+        OutSwitchPro.Disconnect();
+    }
+
+    public void SetOutputModeOverride(ControllerOutputMode? modeOverride, bool persist = true)
+    {
+        Config.OutputModeOverride = modeOverride;
+        if (persist)
+        {
+            ControllerModeStore.SetOverride(SerialOrMac, modeOverride);
+        }
+
+        if (IsJoined && Other != null)
+        {
+            Other.Config.OutputModeOverride = modeOverride;
+            if (persist)
+            {
+                ControllerModeStore.SetOverride(Other.SerialOrMac, modeOverride);
+            }
+
+            var leftPad = IsLeft ? this : Other;
+            var rightPad = IsLeft ? Other : this;
+            rightPad.DisconnectViGEm();
+            if (leftPad.IsDeviceReady)
+            {
+                leftPad.ConnectViGEm();
+            }
+            return;
+        }
+
+        if (IsDeviceReady)
+        {
+            ConnectViGEm();
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1307,17 +1569,70 @@ public class Switch2Device : IControllerDevice
 
     public void SetRumble(float lowFreq, float highFreq, float lowAmplitude, float highAmplitude)
     {
-        _transport.SetRumble(lowAmplitude > 0.01f || highAmplitude > 0.01f);
+        if (!Config.EnableRumble)
+        {
+            return;
+        }
+
+        var left = new SwitchHdRumbleFrame(lowFreq, highAmplitude, highFreq, highAmplitude);
+        var right = new SwitchHdRumbleFrame(lowFreq, lowAmplitude, highFreq, lowAmplitude);
+        _transport.SetHdRumble(new SwitchHdRumbleStereo(left, right));
+    }
+
+    public void SetHdRumble(SwitchHdRumbleStereo stereo)
+    {
+        if (!Config.EnableRumble)
+        {
+            return;
+        }
+
+        _transport.SetHdRumble(stereo);
     }
 
     public void ReceiveRumble(RumbleFeedbackEventArgs e)
     {
-        _transport.SetRumble(e.LargeMotor > 0 || e.SmallMotor > 0);
+        if (!Config.EnableRumble)
+        {
+            return;
+        }
+
+        var stereo = SwitchHdRumbleCodec.SynthesizeFromDualMotor(
+            e.LargeMotor, e.SmallMotor, _prevHapticLarge, _prevHapticSmall, Config.LowFreq, Config.HighFreq);
+        _prevHapticLarge = e.LargeMotor;
+        _prevHapticSmall = e.SmallMotor;
+        ApplyStereoHdRumble(stereo);
     }
 
     public void Ds4_FeedbackReceived(RumbleFeedbackEventArgs e)
     {
-        _transport.SetRumble(e.LargeMotor > 0 || e.SmallMotor > 0);
+        ReceiveRumble(e);
+    }
+
+    private void DualSense_FeedbackReceived(RumbleFeedbackEventArgs e)
+    {
+        ReceiveRumble(e);
+    }
+
+    private void SwitchPro_FeedbackReceived(SwitchProFeedbackEventArgs e)
+    {
+        if (Config.EnableRumble)
+        {
+            ApplyStereoHdRumble(e.Rumble);
+        }
+    }
+
+    private void ApplyStereoHdRumble(in SwitchHdRumbleStereo stereo)
+    {
+        if (IsJoined && Other != null)
+        {
+            var leftPad = IsLeft ? this : Other;
+            var rightPad = IsLeft ? Other : this;
+            leftPad.SetHdRumble(new SwitchHdRumbleStereo(stereo.Left, stereo.Left));
+            rightPad.SetHdRumble(new SwitchHdRumbleStereo(stereo.Right, stereo.Right));
+            return;
+        }
+
+        SetHdRumble(stereo);
     }
 
     public bool SetLEDByPlayerNum(int id)
@@ -1449,7 +1764,23 @@ public class Switch2Device : IControllerDevice
 
     public void ApplyConfig(bool showErrors = true)
     {
+        var oldMode = EffectiveOutputMode;
+        var savedOverride = Config.OutputModeOverride;
         Config.Update();
+        Config.OutputModeOverride = savedOverride;
+
+        if (oldMode != EffectiveOutputMode && IsDeviceReady)
+        {
+            try
+            {
+                ConnectViGEm();
+            }
+            catch (Exception e)
+            {
+                Log("Failed to switch virtual controller output mode.", e);
+            }
+        }
+
         RequestSetLEDByPadID();
         UpdateAudioStreamer();
     }

@@ -23,6 +23,10 @@ public interface IControllerDevice
     bool IsUSB { get; }
     IOutputControllerDualShock4 OutDs4 { get; }
     IOutputControllerXbox360 OutXbox { get; }
+    IOutputControllerDualSense OutDualSense { get; }
+    IOutputControllerSwitchPro OutSwitchPro { get; }
+    ControllerOutputMode EffectiveOutputMode { get; }
+    ControllerOutputMode? OutputModeOverride { get; }
     int PacketCounter { get; set; }
     int PadId { get; }
     MacAddress MacAddress { get; }
@@ -65,7 +69,9 @@ public interface IControllerDevice
     bool IsViGEmSetup();
     void ConnectViGEm();
     void DisconnectViGEm();
+    void SetOutputModeOverride(ControllerOutputMode? modeOverride, bool persist = true);
     void SetRumble(float lowFreq, float highFreq, float lowAmplitude, float highAmplitude);
+    void SetHdRumble(SwitchHdRumbleStereo stereo);
     void ReceiveRumble(RumbleFeedbackEventArgs e);
     void Ds4_FeedbackReceived(RumbleFeedbackEventArgs e);
 
@@ -78,6 +84,8 @@ public interface IControllerDevice
 
     Motion GetMotion();
     OutputControllerDualShock4InputState MapToDualShock4Input();
+    OutputControllerDualSenseInputState MapToDualSenseInput();
+    OutputControllerSwitchProInputState MapToSwitchProInput();
     bool MotionSupported();
     bool HomeLightSupported();
     string GetControllerName();
