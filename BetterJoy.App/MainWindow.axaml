@@ -62,6 +62,17 @@
                 </StackPanel>
 
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="0,0,4,0">
+                        <TextBlock Text="Output:" FontSize="12" Foreground="#9AA7BD" VerticalAlignment="Center" />
+                        <ComboBox x:Name="CmbGlobalOutputMode" Width="195" SelectionChanged="OnGlobalOutputModeChanged"
+                                  ToolTip.Tip="Default virtual controller personality for all controllers (override per controller below)">
+                            <ComboBoxItem Content="Xbox 360 (Default)" Tag="xbox360" />
+                            <ComboBoxItem Content="Switch Pro (Native)" Tag="switchpro" />
+                            <ComboBoxItem Content="DualSense (PS5)" Tag="dualsense" />
+                            <ComboBoxItem Content="DualShock 4 (PS4)" Tag="ds4" />
+                            <ComboBoxItem Content="None (DSU Only)" Tag="none" />
+                        </ComboBox>
+                    </StackPanel>
                     <Button x:Name="PairButton" Classes="primary" Content="Pair Switch 2 (BLE)" Click="OnPairClicked" />
                     <Button Classes="ghost" Content="Doctor" Click="OnDoctorClicked" />
                     <Button x:Name="SettingsToggle" Classes="ghost" Content="Settings" Click="OnToggleSettingsClicked" />
@@ -96,8 +107,7 @@
                 <ScrollViewer>
                     <StackPanel Spacing="10">
                         <TextBlock Text="Settings" FontSize="15" FontWeight="SemiBold" Foreground="#EDF1F7" Margin="0,0,0,4" />
-                        <CheckBox x:Name="ChkXInput" Content="Expose as Xbox 360 (uinput)" Foreground="#DCE3EE" Click="OnSettingToggled" Tag="ShowAsXInput" />
-                        <CheckBox x:Name="ChkDs4" Content="Expose as DualShock 4 (uinput)" Foreground="#DCE3EE" Click="OnSettingToggled" Tag="ShowAsDS4" />
+                        <TextBlock Text="Use Output in the top bar for the global default, or override per controller on each card." FontSize="11.5" Foreground="#8C9AB0" TextWrapping="Wrap" />
                         <CheckBox x:Name="ChkHide" Content="Hide physical device (EVIOCGRAB)" Foreground="#DCE3EE" Click="OnSettingToggled" Tag="UseHidHide" />
                         <CheckBox x:Name="ChkMotion" Content="DSU motion server (:26760)" Foreground="#DCE3EE" Click="OnSettingToggled" Tag="MotionServer" />
                         <CheckBox x:Name="ChkRumble" Content="Enable rumble / FF" Foreground="#DCE3EE" Click="OnSettingToggled" Tag="EnableRumble" />

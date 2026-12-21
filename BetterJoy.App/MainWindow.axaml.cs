@@ -14,9 +14,11 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Threading;
+using BetterJoy.Controller.Mapping;
 using BetterJoy.Linux;
 using BetterJoy.Linux.Ipc;
 using BetterJoy.Linux.Switch2.Ble;
+using BetterJoy.Linux.Uhid;
 using BetterJoy.Linux.UInput;
 
 namespace BetterJoy.App;
@@ -34,6 +36,8 @@ public sealed partial class MainWindow : Window
     private Action? _stateChangedHandler;
     private bool _usingDaemon;
     private bool _loadingConfig;
+    private bool _buildingCards;
+    private string _lastCardsSignature = string.Empty;
     private bool _shuttingDown;
 
     public MainWindow()
@@ -157,11 +161,27 @@ public sealed partial class MainWindow : Window
             : $"{status.Controllers.Count} connected";
 
         EmptyStatePanel.IsVisible = status.Controllers.Count == 0;
-        ControllersPanel.Children.Clear();
 
-        foreach (var c in status.Controllers)
+        var sig = string.Join("|", status.Controllers.Select(c =>
+            $"{c.Path}:{c.PadId}:{c.Name}:{c.Transport}:{c.Battery}:{c.Charging}:{c.IsJoined}:{c.HeadsetConnected}:{c.EffectiveOutputMode}:{c.OutputModeOverride ?? ""}"));
+        if (sig == _lastCardsSignature)
         {
-            ControllersPanel.Children.Add(BuildControllerCard(c));
+            return;
+        }
+        _lastCardsSignature = sig;
+
+        _buildingCards = true;
+        try
+        {
+            ControllersPanel.Children.Clear();
+            foreach (var c in status.Controllers)
+            {
+                ControllersPanel.Children.Add(BuildControllerCard(c));
+            }
+        }
+        finally
+        {
+            _buildingCards = false;
         }
     }
 
@@ -207,6 +227,7 @@ public sealed partial class MainWindow : Window
         var badges = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         badges.Children.Add(MakeChip(c.Transport, "#2F3B52", "#93C5FD"));
         badges.Children.Add(MakeChip(c.Charging ? $"{c.Battery} ⚡" : c.Battery, "#26332D", "#86EFAC"));
+        badges.Children.Add(MakeChip(FormatModeChip(c.EffectiveOutputMode, c.OutputModeOverride != null), "#352C4F", "#C4B5FD"));
         if (c.IsJoined) badges.Children.Add(MakeChip("Joined", "#26304A", "#93C5FD"));
         if (c.HeadsetConnected) badges.Children.Add(MakeChip("3.5mm", "#3C2D47", "#D8B4FE"));
         meta.Children.Add(badges);
@@ -220,6 +241,59 @@ public sealed partial class MainWindow : Window
 
         top.Children.Add(meta);
         root.Children.Add(top);
+
+        var modeRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+        modeRow.Children.Add(new TextBlock
+        {
+            Text = c.IsJoined ? "Pair Mode:" : "Output:",
+            FontSize = 11,
+            Foreground = new SolidColorBrush(Color.Parse("#94A3B8")),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 0)
+        });
+
+        var modeCombo = new ComboBox
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            FontSize = 11,
+            Padding = new Thickness(8, 3)
+        };
+        if (c.IsJoined)
+        {
+            ToolTip.SetTip(modeCombo, "Joined Joy-Con halves share one unified virtual controller output mode.");
+        }
+        Grid.SetColumn(modeCombo, 1);
+
+        (string Label, string Tag)[] modeItems =
+        [
+            ("Default (Global)", "default"),
+            ("Xbox 360", "xbox360"),
+            ("Switch Pro (Native)", "switchpro"),
+            ("DualSense (PS5)", "dualsense"),
+            ("DualShock 4 (PS4)", "ds4"),
+            ("None (DSU Only)", "none")
+        ];
+        var selectedTag = string.IsNullOrWhiteSpace(c.OutputModeOverride) ? "default" : c.OutputModeOverride.ToLowerInvariant();
+        var selIdx = 0;
+        for (var i = 0; i < modeItems.Length; i++)
+        {
+            modeCombo.Items.Add(new ComboBoxItem { Content = modeItems[i].Label, Tag = modeItems[i].Tag });
+            if (string.Equals(modeItems[i].Tag, selectedTag, StringComparison.OrdinalIgnoreCase))
+            {
+                selIdx = i;
+            }
+        }
+        modeCombo.SelectedIndex = selIdx;
+        modeCombo.SelectionChanged += async (_, _) =>
+        {
+            if (_buildingCards || modeCombo.SelectedItem is not ComboBoxItem item || item.Tag is not string tag)
+            {
+                return;
+            }
+            await SetControllerModeAsync(c.Path, tag);
+        };
+        modeRow.Children.Add(modeCombo);
+        root.Children.Add(modeRow);
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         var locateBtn = new Button { Content = "Locate", Classes = { "ghost" }, FontSize = 11, Padding = new Thickness(9, 5) };
@@ -240,6 +314,19 @@ public sealed partial class MainWindow : Window
         root.Children.Add(actions);
         card.Child = root;
         return card;
+    }
+
+    private static string FormatModeChip(string mode, bool isOverride)
+    {
+        var label = mode.ToLowerInvariant() switch
+        {
+            "switchpro" => "Switch Pro",
+            "dualsense" => "DualSense",
+            "ds4" => "DS4",
+            "none" => "DSU Only",
+            _ => "X360"
+        };
+        return isOverride ? $"{label}*" : label;
     }
 
     private static Border MakeChip(string text, string bgHex, string fgHex) => new()
@@ -342,6 +429,15 @@ public sealed partial class MainWindow : Window
             AppendLog($"[FAIL] /dev/uinput unavailable (errno {Marshal.GetLastPInvokeError()})");
         }
 
+        if (LinuxUhidNative.CanOpenUhid())
+        {
+            AppendLog("[OK] /dev/uhid read/write available (native Switch Pro / DualSense / DS4 HID + Gyro + HD Rumble)");
+        }
+        else
+        {
+            AppendLog("[WARN] /dev/uhid unavailable — run linux/install.sh to enable native HID Gyro & HD Rumble");
+        }
+
         foreach (var lib in new[] { "libhidapi-hidraw.so.0", "libusb-1.0.so.0", "libpulse-simple.so.0" })
         {
             if (NativeLibrary.TryLoad(lib, out var h))
@@ -400,8 +496,15 @@ public sealed partial class MainWindow : Window
 
             bool IsTrue(string key) => cfg.TryGetValue(key, out var v) && string.Equals(v, "true", StringComparison.OrdinalIgnoreCase);
 
-            ChkXInput.IsChecked = IsTrue("ShowAsXInput");
-            ChkDs4.IsChecked = IsTrue("ShowAsDS4");
+            var outputMode = cfg.TryGetValue("OutputMode", out var om) && ControllerOutputModeExtensions.TryParse(om, out var parsedMode)
+                ? parsedMode
+                : (IsTrue("ShowAsDS4") && !IsTrue("ShowAsXInput")
+                    ? ControllerOutputMode.DualShock4
+                    : (!IsTrue("ShowAsXInput") && !IsTrue("ShowAsDS4")
+                        ? ControllerOutputMode.None
+                        : ControllerOutputMode.Xbox360));
+            SelectComboByTag(CmbGlobalOutputMode, outputMode.ToConfigString());
+
             ChkHide.IsChecked = IsTrue("UseHidHide");
             ChkMotion.IsChecked = IsTrue("MotionServer");
             ChkRumble.IsChecked = IsTrue("EnableRumble");
@@ -425,6 +528,54 @@ public sealed partial class MainWindow : Window
         {
             _loadingConfig = false;
         }
+    }
+
+    private static void SelectComboByTag(ComboBox combo, string tag)
+    {
+        for (var i = 0; i < combo.Items.Count; i++)
+        {
+            if (combo.Items[i] is ComboBoxItem item &&
+                string.Equals(item.Tag?.ToString(), tag, StringComparison.OrdinalIgnoreCase))
+            {
+                combo.SelectedIndex = i;
+                return;
+            }
+        }
+    }
+
+    private async void OnGlobalOutputModeChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingConfig || CmbGlobalOutputMode.SelectedItem is not ComboBoxItem item || item.Tag is not string mode)
+        {
+            return;
+        }
+        await SetConfigAsync("OutputMode", mode);
+        _lastCardsSignature = string.Empty;
+        await RefreshStatusAsync();
+    }
+
+    private async Task SetControllerModeAsync(string path, string modeTag)
+    {
+        try
+        {
+            if (_usingDaemon)
+            {
+                var resp = await _ipcClient.CallAsync(new IpcRequest("controller.mode", path, modeTag));
+                if (!resp.Ok) throw new InvalidOperationException(resp.Error);
+            }
+            else
+            {
+                _inProcessEngine?.SetControllerOutputMode(path, modeTag);
+            }
+            AppendLog($"Controller output mode updated: {modeTag}");
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"Failed to set controller mode: {ex.Message}");
+        }
+
+        _lastCardsSignature = string.Empty;
+        await RefreshStatusAsync();
     }
 
     private async void OnSettingToggled(object? sender, RoutedEventArgs e)

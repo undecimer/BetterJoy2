@@ -1,5 +1,6 @@
 using BetterJoy.Config;
 using BetterJoy.Controller;
+using BetterJoy.Controller.Mapping;
 using BetterJoy.Exceptions;
 using BetterJoy.Hardware.SubCommand;
 using BetterJoy.Logging;
@@ -101,7 +102,8 @@ public partial class MainForm : Form, IControllerUiHost
         if (key == "DebugType" ||
             key == "GyroToJoyOrMouse" ||
             key == "DoNotRejoinJoycons" ||
-            key == "SticksShape")
+            key == "SticksShape" ||
+            key == "OutputMode")
         {
             var comboBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
             var items = new List<string>();
@@ -124,6 +126,10 @@ public partial class MainForm : Form, IControllerUiHost
             {
                 var enumValues = Enum.GetValues<Joycon.StickShape>();
                 items.AddRange([.. enumValues.Cast<Joycon.StickShape>().Select(e => e.ToString().ToLower())]);
+            }
+            else if (key == "OutputMode")
+            {
+                items.AddRange(["xbox360", "switchpro", "dualsense", "ds4", "none"]);
             }
 
             int index = 0;
@@ -611,7 +617,19 @@ public partial class MainForm : Form, IControllerUiHost
                 }
                 else if (sender is ComboBox comboBox)
                 {
-                    settings[keyCtl].Value = comboBox.SelectedItem!.ToString()!.ToLower();
+                    var selectedValue = comboBox.SelectedItem!.ToString()!.ToLower();
+                    settings[keyCtl].Value = selectedValue;
+                    if (keyCtl == "OutputMode" && ControllerOutputModeExtensions.TryParse(selectedValue, out var mode))
+                    {
+                        if (settings["ShowAsXInput"] != null)
+                        {
+                            settings["ShowAsXInput"].Value = mode == ControllerOutputMode.Xbox360 ? "true" : "false";
+                        }
+                        if (settings["ShowAsDS4"] != null)
+                        {
+                            settings["ShowAsDS4"].Value = mode == ControllerOutputMode.DualShock4 ? "true" : "false";
+                        }
+                    }
                 }
                 else
                 {
@@ -1363,7 +1381,70 @@ public partial class MainForm : Form, IControllerUiHost
         button.Tag = controller; // assign controller to button
         button.Enabled = true;
         button.Click += ConBtnClick;
+        button.ContextMenuStrip = BuildControllerContextMenu(controller);
         SetControllerImage(button, controller.Type);
+    }
+
+    private ContextMenuStrip BuildControllerContextMenu(IControllerDevice controller)
+    {
+        var menu = new ContextMenuStrip();
+
+        void AddModeItem(string label, ControllerOutputMode? modeOverride)
+        {
+            var item = new ToolStripMenuItem(label)
+            {
+                Checked = controller.OutputModeOverride == modeOverride
+            };
+            item.Click += (_, _) =>
+            {
+                try
+                {
+                    controller.SetOutputModeOverride(modeOverride);
+                    _logger?.Log($"[P{controller.PadId + 1}] Output mode set to {(modeOverride?.ToDisplayName() ?? "Default (global)")}.");
+                    foreach (var btn in _con)
+                    {
+                        if (btn.Tag is IControllerDevice dev && (dev == controller || dev == controller.Other))
+                        {
+                            var oldMenu = btn.ContextMenuStrip;
+                            btn.ContextMenuStrip = BuildControllerContextMenu(dev);
+                            oldMenu?.Dispose();
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _logger?.Log($"[P{controller.PadId + 1}] Failed to switch output mode.", ex);
+                }
+            };
+            menu.Items.Add(item);
+        }
+
+        var headerText = controller.IsJoined ? "Pair Output Mode" : "Output Mode";
+        var header = new ToolStripLabel(headerText) { Enabled = false };
+        menu.Items.Add(header);
+        menu.Items.Add(new ToolStripSeparator());
+
+        AddModeItem("Default (Global)", null);
+        AddModeItem("Xbox 360 (XInput)", ControllerOutputMode.Xbox360);
+        AddModeItem("Switch Pro (Native / VIIPER)", ControllerOutputMode.SwitchPro);
+        AddModeItem("DualSense (PS5 / VIIPER)", ControllerOutputMode.DualSense);
+        AddModeItem("DualShock 4 (Gyro + Rumble)", ControllerOutputMode.DualShock4);
+        AddModeItem("None (DSU Only)", ControllerOutputMode.None);
+
+        menu.Items.Add(new ToolStripSeparator());
+        var locateItem = new ToolStripMenuItem("Locate");
+        locateItem.Click += async (_, _) => await LocateController(controller);
+        menu.Items.Add(locateItem);
+
+        if (controller.IsJoycon)
+        {
+            var joinLabel = controller.IsJoined ? "Split Joy-Con Pair" : "Join Joy-Con Pair";
+            var joinItem = new ToolStripMenuItem(joinLabel);
+            joinItem.Click += (_, _) => Program.Mgr.JoinOrSplitJoycon(controller);
+            menu.Items.Add(joinItem);
+        }
+
+        return menu;
     }
 
     public void RemoveController(IControllerDevice controller)
@@ -1386,6 +1467,9 @@ public partial class MainForm : Form, IControllerUiHost
             return;
         }
 
+        var oldMenu = button.ContextMenuStrip;
+        button.ContextMenuStrip = null;
+        oldMenu?.Dispose();
         button.BackColor = Color.FromArgb(0x00, SystemColors.Control);
         button.Tag = null;
         button.Enabled = false;
@@ -1416,6 +1500,9 @@ public partial class MainForm : Form, IControllerUiHost
 
             var currentJoycon = button.Tag == controller ? controller : other;
             SetControllerImage(button, currentJoycon.Type, true, currentJoycon.Charging);
+            var oldMenu = button.ContextMenuStrip;
+            button.ContextMenuStrip = BuildControllerContextMenu(currentJoycon);
+            oldMenu?.Dispose();
         }
     }
 
@@ -1436,6 +1523,9 @@ public partial class MainForm : Form, IControllerUiHost
 
             var currentJoycon = button.Tag == controller ? controller : other;
             SetControllerImage(button, currentJoycon.Type, false, currentJoycon.Charging);
+            var oldMenu = button.ContextMenuStrip;
+            button.ContextMenuStrip = BuildControllerContextMenu(currentJoycon);
+            oldMenu?.Dispose();
         }
     }
 }
