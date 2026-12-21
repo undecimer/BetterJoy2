@@ -4,9 +4,9 @@
         <TargetFramework>net10.0</TargetFramework>
         <RootNamespace>BetterJoy.Linux</RootNamespace>
         <AssemblyName>betterjoy</AssemblyName>
-        <AssemblyVersion>9.0.0</AssemblyVersion>
-        <FileVersion>$(AssemblyVersion)</FileVersion>
-        <Version>$(AssemblyVersion)</Version>
+        <AssemblyVersion>9.0.0.0</AssemblyVersion>
+        <FileVersion>9.0.0.4</FileVersion>
+        <Version>9.0.0-beta.4</Version>
         <Copyright>Copyright © 2024-2026</Copyright>
         <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
         <Nullable>enable</Nullable>
@@ -20,5 +20,10 @@
 
     <ItemGroup>
         <PackageReference Include="Tmds.DBus.Protocol" Version="0.21.3" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <EmbeddedResource Include="..\linux\udev\70-betterjoy.rules" LogicalName="BetterJoy.Linux.udev.70-betterjoy.rules" />
+        <EmbeddedResource Include="..\linux\udev\99-betterjoy-uinput.rules" LogicalName="BetterJoy.Linux.udev.99-betterjoy-uinput.rules" />
     </ItemGroup>
 </Project>

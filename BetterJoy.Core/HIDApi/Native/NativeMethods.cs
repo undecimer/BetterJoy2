@@ -7,10 +7,43 @@ namespace BetterJoy.HIDApi.Native;
 internal static partial class NativeMethods
 {
     private const string Dll = "hidapi";
+    private static IntPtr _resolvedHandle;
+    private static int _readInterruptSupport; // 0 = unknown, 1 = supported, -1 = unsupported
 
     static NativeMethods()
     {
         NativeLibrary.SetDllImportResolver(typeof(NativeMethods).Assembly, ResolveHidApi);
+    }
+
+    public static bool IsReadInterruptSupported
+    {
+        get
+        {
+            if (_readInterruptSupport == 0)
+            {
+                _ = ResolveHidApi(Dll, typeof(NativeMethods).Assembly, null);
+                if (_readInterruptSupport == 0)
+                {
+                    _readInterruptSupport = -1;
+                }
+            }
+
+            return _readInterruptSupport == 1;
+        }
+    }
+
+    private static IntPtr ProbeLibrary(IntPtr handle)
+    {
+        if (handle != IntPtr.Zero)
+        {
+            _resolvedHandle = handle;
+            var hasInterrupt =
+                NativeLibrary.TryGetExport(handle, "hid_read_interrupt", out _) &&
+                NativeLibrary.TryGetExport(handle, "hid_read_clear_interrupt", out _);
+            _readInterruptSupport = hasInterrupt ? 1 : -1;
+        }
+
+        return handle;
     }
 
     private static IntPtr ResolveHidApi(string libraryName, Assembly assembly, DllImportSearchPath? searchPath)
@@ -18,6 +51,11 @@ internal static partial class NativeMethods
         if (libraryName != Dll)
         {
             return IntPtr.Zero;
+        }
+
+        if (_resolvedHandle != IntPtr.Zero)
+        {
+            return _resolvedHandle;
         }
 
         if (OperatingSystem.IsLinux())
@@ -34,7 +72,7 @@ internal static partial class NativeMethods
             {
                 if (NativeLibrary.TryLoad(candidate, assembly, searchPath, out var handle))
                 {
-                    return handle;
+                    return ProbeLibrary(handle);
                 }
             }
 
@@ -47,12 +85,12 @@ internal static partial class NativeMethods
             var archPath = System.IO.Path.Combine(AppContext.BaseDirectory, archDir, "hidapi.dll");
             if (NativeLibrary.TryLoad(archPath, out var handle))
             {
-                return handle;
+                return ProbeLibrary(handle);
             }
 
             if (NativeLibrary.TryLoad("hidapi.dll", assembly, searchPath, out handle))
             {
-                return handle;
+                return ProbeLibrary(handle);
             }
         }
 
@@ -102,6 +140,12 @@ internal static partial class NativeMethods
 
     [LibraryImport(Dll, EntryPoint = "hid_read")]
     public static partial int Read(IntPtr device, ref byte data, nuint length);
+
+    [LibraryImport(Dll, EntryPoint = "hid_read_interrupt")]
+    public static partial void ReadInterrupt(IntPtr device);
+
+    [LibraryImport(Dll, EntryPoint = "hid_read_clear_interrupt")]
+    public static partial void ReadClearInterrupt(IntPtr device);
 
     [LibraryImport(Dll, EntryPoint = "hid_set_nonblocking")]
     public static partial int SetNonBlocking(IntPtr device, int nonblock);

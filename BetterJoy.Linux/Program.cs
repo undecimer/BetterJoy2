@@ -11,6 +11,7 @@ using System.Threading.Tasks;
 using BetterJoy.Controller.Mapping;
 using BetterJoy.Linux.Config;
 using BetterJoy.Linux.Ipc;
+using BetterJoy.Linux.Setup;
 using BetterJoy.Linux.Switch2.Ble;
 using BetterJoy.Linux.Uhid;
 using BetterJoy.Linux.UInput;
@@ -33,6 +34,7 @@ public static class Program
             "disconnect" => await SimpleActionAsync("disconnect", args.Skip(1).ToArray()),
             "config" => await ConfigAsync(args.Skip(1).ToArray()),
             "mode" => await ModeAsync(args.Skip(1).ToArray()),
+            "setup-udev" or "update-rules" => await SetupUdevAsync(),
             "doctor" => RunDoctor(),
             "--selftest-uinput" => RunUinputSelfTest(),
             "-h" or "--help" or "help" => PrintHelp(),
@@ -275,33 +277,67 @@ public static class Program
         return 0;
     }
 
+    private static async Task<int> SetupUdevAsync()
+    {
+        var current = LinuxSystemSetup.CheckStatus();
+        if (current.IsUpToDate)
+        {
+            Console.WriteLine(current.Summary);
+            return 0;
+        }
+
+        Console.WriteLine($"Current status: {current.Summary}");
+        Console.WriteLine($"Installing/upgrading BetterJoy2 udev rules to v{LinuxSystemSetup.CurrentUdevRulesVersion}...");
+        var result = await LinuxSystemSetup.UpgradeSystemRulesAsync();
+        if (result.Ok)
+        {
+            Console.WriteLine(result.Message);
+            var client = new LinuxDaemonIpcClient();
+            if (client.IsDaemonAvailable())
+            {
+                try
+                {
+                    var resp = await client.CallAsync(new IpcRequest("system.reload_rules"));
+                    if (resp.Ok)
+                    {
+                        Console.WriteLine("Reloaded virtual controllers on running betterjoy daemon.");
+                    }
+                }
+                catch { }
+            }
+            return 0;
+        }
+
+        Console.Error.WriteLine(result.Message);
+        return 1;
+    }
+
     private static int RunDoctor()
     {
         Console.WriteLine($"BetterJoy2 Linux Doctor ({BetterJoyLinuxEngine.VersionString})");
         Console.WriteLine("================================================");
         var issues = 0;
+        var rulesStatus = LinuxSystemSetup.CheckStatus();
 
         // 1. /dev/uinput
-        var uinputFd = LinuxUinputNative.Open("/dev/uinput", LinuxUinputNative.O_RDWR | LinuxUinputNative.O_NONBLOCK);
-        if (uinputFd >= 0)
+        if (rulesStatus.UinputAccessible)
         {
-            _ = LinuxUinputNative.Close(uinputFd);
             PrintCheck("OK", "/dev/uinput", "read/write access granted");
         }
         else
         {
-            PrintCheck("FAIL", "/dev/uinput", $"cannot open RW (errno {Marshal.GetLastPInvokeError()}) — run linux/install.sh");
+            PrintCheck("FAIL", "/dev/uinput", "cannot open RW — run 'betterjoy setup-udev' or click 'Update System Rules'");
             issues++;
         }
 
         // 1b. /dev/uhid (native kernel HID for Switch Pro, DualSense & DS4 with Gyro & HD Rumble)
-        if (LinuxUhidNative.CanOpenUhid())
+        if (rulesStatus.UhidAccessible)
         {
             PrintCheck("OK", "/dev/uhid", "read/write available (native Switch Pro / DualSense / DS4 HID + Gyro + HD Rumble)");
         }
         else
         {
-            PrintCheck("WARN", "/dev/uhid", "unavailable — run linux/install.sh to enable native HID Gyro & HD Rumble");
+            PrintCheck("WARN", "/dev/uhid", "unavailable — run 'betterjoy setup-udev' to enable native HID Gyro & HD Rumble");
         }
 
         // 2. Native shared libraries
@@ -314,12 +350,19 @@ public static class Program
         var pactlOk = CheckCommand("pactl");
         PrintCheck(pactlOk ? "OK" : "WARN", "pactl CLI", pactlOk ? "available (PipeWire USB audio/mic switching)" : "not found");
 
-        // 4. udev rules
-        var rulesPath = "/etc/udev/rules.d/70-betterjoy.rules";
-        var uinputRulePath = "/etc/udev/rules.d/99-betterjoy-uinput.rules";
-        var rulesExist = File.Exists(rulesPath);
-        PrintCheck(rulesExist ? "OK" : "WARN", "udev rules", rulesExist ? rulesPath : "missing — run linux/install.sh");
-        PrintCheck(File.Exists(uinputRulePath) ? "OK" : "WARN", "uinput 0660 rule", File.Exists(uinputRulePath) ? uinputRulePath : "missing — run linux/install.sh");
+        // 4. udev rules version
+        if (rulesStatus.InstalledRulesVersion >= rulesStatus.RequiredRulesVersion)
+        {
+            PrintCheck("OK", "udev rules", $"v{rulesStatus.InstalledRulesVersion} (up to date)");
+        }
+        else if (rulesStatus.InstalledRulesVersion == 0)
+        {
+            PrintCheck("WARN", "udev rules", $"missing (required v{rulesStatus.RequiredRulesVersion}) — run 'betterjoy setup-udev'");
+        }
+        else
+        {
+            PrintCheck("WARN", "udev rules", $"v{rulesStatus.InstalledRulesVersion} -> v{rulesStatus.RequiredRulesVersion} update needed — run 'betterjoy setup-udev'");
+        }
 
         // 5. Bluetooth adapter
         var hasBt = LinuxBleScanner.HasSystemBluetoothAdapter();
@@ -444,6 +487,7 @@ public static class Program
               disconnect <id|serial>      Disconnect controller
               config [list|get|set k v]   Read or update ~/.config/betterjoy/config.json
               mode <global|id> <mode>     Set output mode (xbox360|switchpro|dualsense|ds4|none|default)
+              setup-udev                  Install/upgrade udev rules and load uinput/uhid modules
               doctor                      Check uinput, uhid, libraries, udev, BT, DSU port
             """);
         return 0;

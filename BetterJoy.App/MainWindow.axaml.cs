@@ -17,6 +17,7 @@ using Avalonia.Threading;
 using BetterJoy.Controller.Mapping;
 using BetterJoy.Linux;
 using BetterJoy.Linux.Ipc;
+using BetterJoy.Linux.Setup;
 using BetterJoy.Linux.Switch2.Ble;
 using BetterJoy.Linux.Uhid;
 using BetterJoy.Linux.UInput;
@@ -159,6 +160,9 @@ public sealed partial class MainWindow : Window
         ControllerCountText.Text = status.Controllers.Count == 1
             ? "1 connected"
             : $"{status.Controllers.Count} connected";
+
+        SystemRulesBanner.IsVisible = !status.SystemRulesUpToDate;
+        SystemRulesBannerText.Text = status.SystemRulesSummary ?? string.Empty;
 
         EmptyStatePanel.IsVisible = status.Controllers.Count == 0;
 
@@ -415,27 +419,60 @@ public sealed partial class MainWindow : Window
 
     private async void OnPairClicked(object? sender, RoutedEventArgs e) => await TriggerPairAsync();
 
+    private async void OnUpdateSystemRulesClicked(object? sender, RoutedEventArgs e)
+    {
+        UpdateRulesButton.IsEnabled = false;
+        UpdateRulesButton.Content = "Updating...";
+        AppendLog("Updating BetterJoy2 system udev rules (/dev/uinput + /dev/uhid)...");
+        try
+        {
+            var result = await LinuxSystemSetup.UpgradeSystemRulesAsync();
+            AppendLog(result.Message);
+            if (result.Ok)
+            {
+                if (_usingDaemon)
+                {
+                    _ = await _ipcClient.CallAsync(new IpcRequest("system.reload_rules"));
+                }
+                else
+                {
+                    _inProcessEngine?.RefreshVirtualControllersAfterRulesUpdate();
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"System rules update error: {ex.Message}");
+        }
+        finally
+        {
+            UpdateRulesButton.IsEnabled = true;
+            UpdateRulesButton.Content = "Update System Rules";
+            _lastCardsSignature = string.Empty;
+            await RefreshStatusAsync();
+        }
+    }
+
     private void OnDoctorClicked(object? sender, RoutedEventArgs e)
     {
         AppendLog("=== BetterJoy2 Linux Doctor ===");
-        var fd = LinuxUinputNative.Open("/dev/uinput", LinuxUinputNative.O_RDWR | LinuxUinputNative.O_NONBLOCK);
-        if (fd >= 0)
+        var rules = LinuxSystemSetup.CheckStatus();
+        if (rules.UinputAccessible)
         {
-            _ = LinuxUinputNative.Close(fd);
             AppendLog("[OK] /dev/uinput read/write available");
         }
         else
         {
-            AppendLog($"[FAIL] /dev/uinput unavailable (errno {Marshal.GetLastPInvokeError()})");
+            AppendLog("[FAIL] /dev/uinput unavailable — click 'Update System Rules' or run 'betterjoy setup-udev'");
         }
 
-        if (LinuxUhidNative.CanOpenUhid())
+        if (rules.UhidAccessible)
         {
             AppendLog("[OK] /dev/uhid read/write available (native Switch Pro / DualSense / DS4 HID + Gyro + HD Rumble)");
         }
         else
         {
-            AppendLog("[WARN] /dev/uhid unavailable — run linux/install.sh to enable native HID Gyro & HD Rumble");
+            AppendLog("[WARN] /dev/uhid unavailable — click 'Update System Rules' or run 'betterjoy setup-udev' to enable native HID Gyro & HD Rumble");
         }
 
         foreach (var lib in new[] { "libhidapi-hidraw.so.0", "libusb-1.0.so.0", "libpulse-simple.so.0" })
@@ -451,12 +488,18 @@ public sealed partial class MainWindow : Window
             }
         }
 
-        AppendLog(File.Exists("/etc/udev/rules.d/70-betterjoy.rules")
-            ? "[OK] /etc/udev/rules.d/70-betterjoy.rules installed"
-            : "[WARN] 70-betterjoy.rules missing — run linux/install.sh");
-        AppendLog(File.Exists("/etc/udev/rules.d/99-betterjoy-uinput.rules")
-            ? "[OK] /etc/udev/rules.d/99-betterjoy-uinput.rules installed"
-            : "[WARN] 99-betterjoy-uinput.rules missing — run linux/install.sh");
+        if (rules.InstalledRulesVersion >= rules.RequiredRulesVersion)
+        {
+            AppendLog($"[OK] udev rules v{rules.InstalledRulesVersion} (up to date)");
+        }
+        else if (rules.InstalledRulesVersion == 0)
+        {
+            AppendLog($"[WARN] udev rules missing (required v{rules.RequiredRulesVersion}) — click 'Update System Rules' or run 'betterjoy setup-udev'");
+        }
+        else
+        {
+            AppendLog($"[WARN] udev rules v{rules.InstalledRulesVersion} -> v{rules.RequiredRulesVersion} update available — click 'Update System Rules' or run 'betterjoy setup-udev'");
+        }
         AppendLog(LinuxBleScanner.HasSystemBluetoothAdapter()
             ? "[OK] Bluetooth adapter detected"
             : "[WARN] No Bluetooth adapter in /sys/class/bluetooth (USB-C still works)");

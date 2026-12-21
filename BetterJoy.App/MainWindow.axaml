@@ -41,7 +41,7 @@
         </Style>
     </Window.Styles>
 
-    <Grid RowDefinitions="Auto,*,Auto" Margin="18">
+    <Grid RowDefinitions="Auto,Auto,*,Auto" Margin="18">
         <!-- Header Bar -->
         <Border Grid.Row="0" Classes="card" Margin="0,0,0,14" Padding="16,12">
             <Grid ColumnDefinitions="*,Auto">
@@ -49,7 +49,7 @@
                     <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
                         <TextBlock Text="BetterJoy2" FontSize="21" FontWeight="Bold" Foreground="#F4F6FA" />
                         <Border Classes="pill">
-                            <TextBlock x:Name="VersionText" Text="v9.0.0-beta.3-linux" FontSize="11" Foreground="#9AA7BD" />
+                            <TextBlock x:Name="VersionText" Text="v9.0.0-beta.4" FontSize="11" Foreground="#9AA7BD" />
                         </Border>
                         <Border Classes="pill">
                             <TextBlock x:Name="ModeBadgeText" Text="Starting..." FontSize="11" Foreground="#78C2FF" />
@@ -80,8 +80,37 @@
             </Grid>
         </Border>
 
+        <!-- System Rules Upgrade Banner -->
+        <Border x:Name="SystemRulesBanner"
+                Grid.Row="1"
+                IsVisible="False"
+                CornerRadius="12"
+                Padding="14,10"
+                Margin="0,0,0,14"
+                Background="#2A2113"
+                BorderBrush="#7C581A"
+                BorderThickness="1">
+            <Grid ColumnDefinitions="*,Auto">
+                <StackPanel Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="System Rules Update Available" FontSize="12.5" FontWeight="SemiBold" Foreground="#FCD34D" />
+                    <TextBlock x:Name="SystemRulesBannerText" FontSize="11.5" Foreground="#FDE68A" TextWrapping="Wrap" />
+                </StackPanel>
+                <Button x:Name="UpdateRulesButton"
+                        Grid.Column="1"
+                        Content="Update System Rules"
+                        Margin="12,0,0,0"
+                        VerticalAlignment="Center"
+                        Background="#D97706"
+                        Foreground="White"
+                        FontWeight="SemiBold"
+                        CornerRadius="8"
+                        Padding="12,6"
+                        Click="OnUpdateSystemRulesClicked" />
+            </Grid>
+        </Border>
+
         <!-- Main Area: Controllers + optional Settings side panel -->
-        <Grid Grid.Row="1" ColumnDefinitions="*,Auto" Margin="0,0,0,14">
+        <Grid Grid.Row="2" ColumnDefinitions="*,Auto" Margin="0,0,0,14">
             <Border Grid.Column="0" Classes="card">
                 <Grid RowDefinitions="Auto,*">
                     <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,12">
@@ -133,7 +162,7 @@
         </Grid>
 
         <!-- Live Log Panel -->
-        <Border Grid.Row="2" Classes="card" Height="170" Padding="14,10">
+        <Border Grid.Row="3" Classes="card" Height="170" Padding="14,10">
             <Grid RowDefinitions="Auto,*">
                 <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,6">
                     <TextBlock Text="Activity Log" FontSize="13" FontWeight="SemiBold" Foreground="#CBD5E1" />

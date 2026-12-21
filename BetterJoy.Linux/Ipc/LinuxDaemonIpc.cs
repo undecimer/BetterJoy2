@@ -155,6 +155,10 @@ public sealed class LinuxDaemonIpcServer : IDisposable
                 _engine.SetConfigValue(req.Arg1, req.Arg2);
                 return Ok(new { key = req.Arg1, value = req.Arg2 });
 
+            case "system.reload_rules":
+                _engine.RefreshVirtualControllersAfterRulesUpdate();
+                return Ok(_engine.GetStatus());
+
             default:
                 return new IpcResponse(false, $"Unknown IPC method '{req.Method}'.");
         }

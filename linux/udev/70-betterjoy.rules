@@ -1,3 +1,4 @@
+# BetterJoy2-Rules-Version: 2
 # BetterJoy2 Linux udev rules — runs BEFORE 73-seat-late.rules so TAG+="uaccess"
 # applies POSIX RW ACLs for Nintendo Switch 1, Switch 2 & NSO devices and /dev/uinput.
 # Companion rule: 99-betterjoy-uinput.rules keeps /dev/uinput MODE="0660" after 80-dotool.rules.

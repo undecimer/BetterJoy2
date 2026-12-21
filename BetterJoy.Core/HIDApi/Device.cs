@@ -10,6 +10,10 @@ public sealed class Device : IDisposable
 
     public bool IsValid => _deviceHandle != IntPtr.Zero;
 
+    public static bool IsReadInterruptSupported => Native.NativeMethods.IsReadInterruptSupported;
+
+    public bool SupportsReadInterrupt => IsReadInterruptSupported;
+
     public enum ErrorCode
     {
         Success = 0,
@@ -45,6 +49,28 @@ public sealed class Device : IDisposable
     public int Read(Span<byte> data, int length)
     {
         return Native.NativeMethods.Read(_deviceHandle, ref MemoryMarshal.GetReference(data), (nuint)length);
+    }
+
+    public void InterruptRead(bool enable)
+    {
+        if (_deviceHandle == IntPtr.Zero || !SupportsReadInterrupt)
+        {
+            return;
+        }
+
+        if (enable)
+        {
+            Native.NativeMethods.ReadInterrupt(_deviceHandle);
+        }
+        else
+        {
+            Native.NativeMethods.ReadClearInterrupt(_deviceHandle);
+        }
+    }
+
+    public int SetNonBlocking(bool nonblock)
+    {
+        return Native.NativeMethods.SetNonBlocking(_deviceHandle, nonblock ? 1 : 0);
     }
 
     public int SetNonBlocking(int nonblock)

@@ -1,6 +1,7 @@
 #nullable disable
 using BetterJoy.Collections;
 using BetterJoy.Config;
+using BetterJoy.Controller.Mapping;
 using BetterJoy.Controller.Switch2;
 using BetterJoy.Exceptions;
 using BetterJoy.Forms;
@@ -137,6 +138,45 @@ internal class Program
         Mgr.Start();
         Switch2Manager.Start(_logger, Mgr, _form);
         _isRunning = true;
+        CheckDriversForMode(ResolveConfiguredOutputMode());
+    }
+
+    private static ControllerOutputMode ResolveConfiguredOutputMode()
+    {
+        var cfg = new ControllerConfig(_logger);
+        cfg.Update();
+        return cfg.ResolveGlobalOutputMode();
+    }
+
+    public static void CheckDriversForMode(ControllerOutputMode mode)
+    {
+        if (mode is ControllerOutputMode.Xbox360 or ControllerOutputMode.DualShock4)
+        {
+            if (EmClient == null)
+            {
+                _logger?.Log(
+                    "ViGEmBus driver is not available. Run Drivers\\ViGEmBus_1.22.0_x64_x86_arm64.exe next to BetterJoy.exe and restart your PC.",
+                    LogLevel.Warning);
+            }
+        }
+        else if (mode is ControllerOutputMode.SwitchPro or ControllerOutputMode.DualSense)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    using var tcp = new System.Net.Sockets.TcpClient();
+                    using var cts = new CancellationTokenSource(500);
+                    await tcp.ConnectAsync("127.0.0.1", 3242, cts.Token).ConfigureAwait(false);
+                }
+                catch
+                {
+                    _logger?.Log(
+                        "Switch Pro / DualSense mode on Windows requires VIIPER (usbip-win2 + viiper service on 127.0.0.1:3242). Make sure VIIPER is installed and running.",
+                        LogLevel.Warning);
+                }
+            });
+        }
     }
 
     private static void StartHIDHide()
@@ -521,7 +561,9 @@ internal class Program
     public static async Task ApplyConfig()
     {
         var oldConfig = Config.Clone();
+        var oldOutputMode = ResolveConfiguredOutputMode();
         Config.Update();
+        var newOutputMode = ResolveConfiguredOutputMode();
 
         if (oldConfig.MotionServer != Config.MotionServer)
         {
@@ -554,6 +596,11 @@ internal class Program
         }
 
         Mgr?.ApplyAllConfigs();
+
+        if (oldOutputMode != newOutputMode)
+        {
+            CheckDriversForMode(newOutputMode);
+        }
     }
 
     public static void SetSuspended(bool suspend)

@@ -9,9 +9,9 @@
         <AssemblyName>BetterJoy</AssemblyName>
         <ApplicationIcon>Icons\betterjoy_icon.ico</ApplicationIcon>
         <StartupObject>BetterJoy.Program</StartupObject>
-        <AssemblyVersion>9.0.0</AssemblyVersion>
-        <FileVersion>$(AssemblyVersion)</FileVersion>
-        <Version>$(AssemblyVersion)</Version>
+        <AssemblyVersion>9.0.0.0</AssemblyVersion>
+        <FileVersion>9.0.0.4</FileVersion>
+        <Version>9.0.0-beta.4</Version>
         <Copyright>Copyright © 2024-2026</Copyright>
 		<ZipFileName>$(MSBuildProjectName).zip</ZipFileName>
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
@@ -43,11 +43,13 @@
 			<Link>Drivers\%(Filename)%(Extension)</Link>
             <CopyToOutputDirectory>Always</CopyToOutputDirectory>
 			<Visible>false</Visible>
+            <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
         </Content>
         <Content Include="..\dist\Drivers\HidHide_1.5.230_x64.exe">
 			<Link>Drivers\%(Filename)%(Extension)</Link>
             <CopyToOutputDirectory>Always</CopyToOutputDirectory>
 			<Visible>false</Visible>
+            <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
         </Content>
         <Content Include="..\dist\Drivers\README.txt">
 			<Link>Drivers\%(Filename)%(Extension)</Link>
@@ -58,10 +60,12 @@
         <ContentWithTargetPath Include="..\thirdparty\hidapi\windows\Win32\Release\hidapi.dll">
             <CopyToOutputDirectory>Always</CopyToOutputDirectory>
 			<TargetPath>x86\%(Filename)%(Extension)</TargetPath>
+            <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
         </ContentWithTargetPath>
         <ContentWithTargetPath Include="..\thirdparty\hidapi\windows\x64\Release\hidapi.dll">
             <CopyToOutputDirectory>Always</CopyToOutputDirectory>
 			<TargetPath>x64\%(Filename)%(Extension)</TargetPath>
+            <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
         </ContentWithTargetPath>
 		<ContentWithTargetPath Include="..\NOTICE">
             <CopyToOutputDirectory>Always</CopyToOutputDirectory>
@@ -88,7 +92,7 @@
     </ItemGroup>
     <ItemGroup>
         <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
-        <PackageReference Include="Nefarius.Drivers.HidHide" Version="3.3.0" />
+        <PackageReference Include="Nefarius.Drivers.HidHide" Version="3.5.1" />
         <PackageReference Include="Nefarius.ViGEm.Client" Version="2.0.1" />
         <PackageReference Include="WindowsInput">
             <Version>6.5.0</Version>

@@ -60,7 +60,7 @@ fi
 
 if [[ "$INSTALL_UDEV" -eq 1 ]]; then
   echo "==> Installing udev rules (/etc/udev/rules.d/70-betterjoy.rules + 99-betterjoy-uinput.rules) and loading uinput/uhid..."
-  UDEV_CMD="rm -f /etc/udev/rules.d/99-betterjoy.rules && install -m 0644 '$SCRIPT_DIR/udev/70-betterjoy.rules' /etc/udev/rules.d/70-betterjoy.rules && install -m 0644 '$SCRIPT_DIR/udev/99-betterjoy-uinput.rules' /etc/udev/rules.d/99-betterjoy-uinput.rules && (modprobe uinput || true) && (modprobe uhid || true) && udevadm control --reload-rules && (udevadm trigger --subsystem-match=misc --subsystem-match=hidraw --subsystem-match=usb --subsystem-match=input || true)"
+  UDEV_CMD="rm -f /etc/udev/rules.d/99-betterjoy.rules && install -m 0644 '$SCRIPT_DIR/udev/70-betterjoy.rules' /etc/udev/rules.d/70-betterjoy.rules && install -m 0644 '$SCRIPT_DIR/udev/99-betterjoy-uinput.rules' /etc/udev/rules.d/99-betterjoy-uinput.rules && mkdir -p /etc/modules-load.d && printf 'uinput\nuhid\n' > /etc/modules-load.d/betterjoy.conf && chmod 0644 /etc/modules-load.d/betterjoy.conf && (modprobe uinput || true) && (modprobe uhid || true) && udevadm control --reload-rules && (udevadm trigger --subsystem-match=misc --subsystem-match=hidraw --subsystem-match=usb --subsystem-match=input || true) && (udevadm settle --timeout=3 || true)"
   if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
     sh -c "$UDEV_CMD"
   elif command -v pkexec >/dev/null 2>&1; then

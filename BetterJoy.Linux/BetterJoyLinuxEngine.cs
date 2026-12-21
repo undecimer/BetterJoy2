@@ -14,6 +14,7 @@ using BetterJoy.Hardware.SubCommand;
 using BetterJoy.HIDApi;
 using BetterJoy.Linux.Config;
 using BetterJoy.Linux.Hid;
+using BetterJoy.Linux.Setup;
 using BetterJoy.Linux.Switch2.Audio;
 using BetterJoy.Linux.Switch2.Ble;
 using BetterJoy.Linux.Switch2.Usb;
@@ -51,13 +52,21 @@ public sealed record EngineStatusSnapshot(
     string MotionServerEndpoint,
     bool BluetoothAdapterAvailable,
     string? BluetoothAdapterMac,
-    IReadOnlyList<ControllerSnapshot> Controllers);
+    IReadOnlyList<ControllerSnapshot> Controllers,
+    bool SystemRulesUpToDate = true,
+    int InstalledUdevRulesVersion = LinuxSystemSetup.CurrentUdevRulesVersion,
+    int RequiredUdevRulesVersion = LinuxSystemSetup.CurrentUdevRulesVersion,
+    bool UinputAccessible = true,
+    bool UhidAccessible = true,
+    string? SystemRulesSummary = null);
 
 public sealed record LogLine(DateTime Timestamp, string Level, string Message);
 
 internal sealed class LinuxVirtualGamepadFactory(ILogger? logger) : IVirtualGamepadFactory
 {
     private int _warnedUhidMissing;
+
+    public void ResetWarnings() => Interlocked.Exchange(ref _warnedUhidMissing, 0);
 
     private bool UseUhid()
     {
@@ -68,7 +77,7 @@ internal sealed class LinuxVirtualGamepadFactory(ILogger? logger) : IVirtualGame
 
         if (Interlocked.Exchange(ref _warnedUhidMissing, 1) == 0)
         {
-            logger?.Log("/dev/uhid unavailable — run './linux/install.sh' to enable kernel HID Gyro & HD Rumble; using /dev/uinput fallback.", LogLevel.Warning);
+            logger?.Log("/dev/uhid unavailable — click 'Update System Rules' in BetterJoy2 or run 'betterjoy setup-udev' to enable kernel HID Gyro & HD Rumble; using /dev/uinput fallback.", LogLevel.Warning);
         }
 
         return false;
@@ -111,7 +120,7 @@ internal sealed class LinuxSwitch2PlatformProvider(Func<LinuxSwitch2BleManager?>
 
 public sealed class BetterJoyLinuxEngine : IControllerUiHost, IDisposable
 {
-    public const string VersionString = "v9.0.0-beta.3-linux";
+    public const string VersionString = "v9.0.0-beta.4";
 
     private readonly JsonConfigProvider _configProvider;
     private readonly Logger _logger;
@@ -123,6 +132,7 @@ public sealed class BetterJoyLinuxEngine : IControllerUiHost, IDisposable
     private readonly List<KeyValuePair<string, ushort[]>> _stickCal = [];
 
     private ProgramConfig _programConfig;
+    private LinuxVirtualGamepadFactory? _gamepadFactory;
     private JoyconManager? _manager;
     private UdpServer? _udpServer;
     private LinuxSwitch2BleManager? _bleManager;
@@ -177,7 +187,8 @@ public sealed class BetterJoyLinuxEngine : IControllerUiHost, IDisposable
         Settings.SettingsPath = Path.Combine(JsonConfigProvider.DefaultConfigDirectory, "settings");
         RuntimeContext.ConfigProvider = _configProvider;
         RuntimeContext.VirtualDeviceFilter = info => LinuxHidHotplugMonitor.IsBetterJoyVirtualHidraw(info.Path);
-        RuntimeContext.GamepadFactory = new LinuxVirtualGamepadFactory(_logger);
+        _gamepadFactory = new LinuxVirtualGamepadFactory(_logger);
+        RuntimeContext.GamepadFactory = _gamepadFactory;
         RuntimeContext.InputInjector = _injector;
         RuntimeContext.DeviceHider = _evdevGrabber;
         RuntimeContext.Switch2Platform = new LinuxSwitch2PlatformProvider(() => _bleManager);
@@ -277,6 +288,8 @@ public sealed class BetterJoyLinuxEngine : IControllerUiHost, IDisposable
             }
         }
 
+        var rules = LinuxSystemSetup.CheckStatus();
+
         return new EngineStatusSnapshot(
             Version: VersionString,
             Running: _running,
@@ -284,7 +297,34 @@ public sealed class BetterJoyLinuxEngine : IControllerUiHost, IDisposable
             MotionServerEndpoint: $"{_programConfig.IP}:{_programConfig.Port}",
             BluetoothAdapterAvailable: _bleManager?.AdapterAvailable ?? LinuxBleScanner.HasSystemBluetoothAdapter(),
             BluetoothAdapterMac: _bleManager?.AdapterMac,
-            Controllers: list);
+            Controllers: list,
+            SystemRulesUpToDate: rules.IsUpToDate,
+            InstalledUdevRulesVersion: rules.InstalledRulesVersion,
+            RequiredUdevRulesVersion: rules.RequiredRulesVersion,
+            UinputAccessible: rules.UinputAccessible,
+            UhidAccessible: rules.UhidAccessible,
+            SystemRulesSummary: rules.Summary);
+    }
+
+    public SystemRulesStatus RefreshVirtualControllersAfterRulesUpdate()
+    {
+        _gamepadFactory?.ResetWarnings();
+        var rules = LinuxSystemSetup.CheckStatus();
+        _logger.Log($"[SystemRules] Reloaded: rules=v{rules.InstalledRulesVersion}/v{rules.RequiredRulesVersion}, uinput={rules.UinputAccessible}, uhid={rules.UhidAccessible}", LogLevel.Info);
+
+        if (_manager != null)
+        {
+            foreach (var c in _manager.Controllers.ToArray())
+            {
+                if (c.IsJoined && !c.IsLeft) continue;
+                if (!c.IsDeviceReady) continue;
+                c.DisconnectViGEm();
+                c.ConnectViGEm();
+            }
+        }
+
+        StateChanged?.Invoke();
+        return rules;
     }
 
     public IReadOnlyList<LogLine> GetRecentLogs(int count = 100)

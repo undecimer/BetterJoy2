@@ -219,6 +219,8 @@ public class Joycon : IControllerDevice
 
     private long _shakedTime;
 
+    private readonly int _dropAfterMs;
+
     private Status _state;
 
     public Status State
@@ -302,6 +304,7 @@ public class Joycon : IControllerDevice
         Path = path;
         _CommandLength = isUSB ? 64 : 49;
         _MixedComsLength = Math.Max(ReportLength, _CommandLength);
+        _dropAfterMs = IsUSB ? 1500 : 3000;
 
         OutXbox = RuntimeContext.GamepadFactory.CreateXbox360(name: GetControllerName(), mac: SerialOrMac);
         OutXbox.FeedbackReceived += ReceiveRumble;
@@ -998,10 +1001,22 @@ public class Joycon : IControllerDevice
             }
         }
 
+        // Read is blocking when hid_read_interrupt is supported, interrupt it to close the ReceiveReports thread
+        if (_device.IsValid)
+        {
+            _device.InterruptRead(true);
+        }
+
         if (waitThreads)
         {
             _receiveReportsThread?.Join();
             _sendCommandsThread?.Join();
+
+            // Allow reads on the device again
+            if (_device.IsValid)
+            {
+                _device.InterruptRead(false);
+            }
 
             lock (_ctsCommunicationsLock)
             {
@@ -1139,15 +1154,17 @@ public class Joycon : IControllerDevice
     }
 
     // Run from poll thread
-    private ReceiveError ReceiveRaw(Span<byte> buf)
+    private ReceiveError ReceiveRaw(Span<byte> buf, out int readTimeoutMs)
     {
+        readTimeoutMs = _device.SupportsReadInterrupt ? _dropAfterMs : Math.Min(_dropAfterMs, 250);
+
         if (!_device.IsValid)
         {
             return ReceiveError.InvalidHandle;
         }
 
         // The controller should report back at 60hz or between 60-120hz for the Pro Controller in USB
-        var length = Read(buf);
+        var length = Read(buf, readTimeoutMs);
 
         if (length < 0)
         {
@@ -1822,7 +1839,7 @@ public class Joycon : IControllerDevice
 
             var sendRumble = false;
 
-            if (!timeSinceRumble.IsRunning || timeSinceRumble.ElapsedMilliseconds > SendRumbleIntervalMs)
+            if (!timeSinceRumble.IsRunning || timeSinceRumble.ElapsedMilliseconds >= SendRumbleIntervalMs)
             {
                 if (_rumbles.TryDequeue(_rumbleBuf))
                 {
@@ -1835,7 +1852,7 @@ public class Joycon : IControllerDevice
             var homeLEDOn = Config.HomeLEDOn;
 
             if ((oldHomeLEDOn != homeLEDOn) ||
-                (homeLEDOn && timeSinceHomeLight.ElapsedMilliseconds > SendHomeLightIntervalMs))
+                (homeLEDOn && timeSinceHomeLight.ElapsedMilliseconds >= SendHomeLightIntervalMs))
             {
                 subCommandSent = SetHomeLight(true);
                 timeSinceHomeLight.Restart();
@@ -1862,10 +1879,11 @@ public class Joycon : IControllerDevice
         Span<byte> buf = stackalloc byte[ReportLength];
         buf.Clear();
 
-        int dropAfterMs = IsUSB ? 1500 : 3000;
         Stopwatch timeSinceError = new();
         Stopwatch timeSinceRequest = new();
+        int errorTimerOffsetMs = 0;
         int reconnectAttempts = 0;
+        ReceiveError error = ReceiveError.None;
 
         // For motion timestamp calculation
         _avgReceiveDeltaMs.Clear();
@@ -1883,13 +1901,19 @@ public class Joycon : IControllerDevice
                 continue;
             }
 
+            if (error == ReceiveError.ReadError)
+            {
+                Thread.Sleep(10); // to avoid spin
+                error = ReceiveError.None;
+            }
+
             // Requests here since we need to read and write, otherwise not thread safe
             bool requestPowerOff = _requestPowerOff;
             bool requestSetLEDByPadID = _requestSetLEDByPadID;
 
             if (requestPowerOff || requestSetLEDByPadID)
             {
-                if (!timeSinceRequest.IsRunning || timeSinceRequest.ElapsedMilliseconds > 500)
+                if (!timeSinceRequest.IsRunning || timeSinceRequest.ElapsedMilliseconds >= 500)
                 {
                     _pauseSendCommands = true;
                     if (!_sendCommandsPaused)
@@ -1935,7 +1959,7 @@ public class Joycon : IControllerDevice
 
             // Attempt reconnection, we interrupt the thread send commands to improve the reliability
             // and to avoid thread safety issues with hidapi as we're doing both read/write
-            if (timeSinceError.ElapsedMilliseconds > dropAfterMs)
+            if (timeSinceError.ElapsedMilliseconds + errorTimerOffsetMs >= _dropAfterMs)
             {
                 if (requestPowerOff || (IsUSB && reconnectAttempts >= 3))
                 {
@@ -1977,10 +2001,11 @@ public class Joycon : IControllerDevice
 
                 ++reconnectAttempts;
                 timeSinceError.Restart();
+                errorTimerOffsetMs = 0;
             }
 
             // Receive controller data
-            var error = ReceiveRaw(buf);
+            error = ReceiveRaw(buf, out var readTimeoutMs);
 
             switch (error)
             {
@@ -1991,6 +2016,7 @@ public class Joycon : IControllerDevice
                     {
                         State = Status.MotionDataOk;
                         timeSinceError.Reset();
+                        errorTimerOffsetMs = 0;
                         reconnectAttempts = 0;
                         _pauseSendCommands = false;
                     }
@@ -2004,14 +2030,14 @@ public class Joycon : IControllerDevice
                     Log("Disconnected.", LogLevel.Warning);
                     Drop(true, false);
                     break;
-                default:
+                case ReceiveError.NoData:
+                    // Read timeout
                     timeSinceError.Start();
-
-                    // No data read, read error or invalid packet
-                    if (error == ReceiveError.ReadError)
-                    {
-                        Thread.Sleep(5); // to avoid spin
-                    }
+                    errorTimerOffsetMs += readTimeoutMs;
+                    break;
+                default:
+                    // Read error, invalid packet or interrupt
+                    timeSinceError.Start();
                     break;
             }
         }
@@ -2871,7 +2897,7 @@ public class Joycon : IControllerDevice
         }
     }
 
-    private int Read(Span<byte> response)
+    private int Read(Span<byte> response, int timeoutMilliseconds = 100)
     {
         if (response.Length < ReportLength)
         {
@@ -2883,8 +2909,15 @@ public class Joycon : IControllerDevice
             return DeviceErroredCode;
         }
 
-        return _device.ReadTimeout(response, ReportLength, 100); // don't set the timeout lower than 100 or might not always work
+        if (timeoutMilliseconds < 0)
+        {
+            timeoutMilliseconds = -1; // blocking read
+        }
+
+        return _device.ReadTimeout(response, ReportLength, timeoutMilliseconds);
     }
+
+    private int BlockingRead(Span<byte> response) => Read(response, -1);
 
     private int Write(ReadOnlySpan<byte> command)
     {
