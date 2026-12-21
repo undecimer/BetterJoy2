@@ -2,6 +2,7 @@
     <PropertyGroup>
         <OutputType>WinExe</OutputType>
         <TargetFramework>net10.0-windows10.0.22621.0</TargetFramework>
+        <EnableWindowsTargeting>true</EnableWindowsTargeting>
         <UseWindowsForms>true</UseWindowsForms>
         <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
 
@@ -40,31 +41,31 @@
 			<Visible>false</Visible>
         </Content>
         <Content Include="..\dist\Drivers\ViGEmBus_1.22.0_x64_x86_arm64.exe">
-			<Link>Drivers\%(Filename)%(Extension)</Link>
+			<Link>Drivers/%(Filename)%(Extension)</Link>
             <CopyToOutputDirectory>Always</CopyToOutputDirectory>
 			<Visible>false</Visible>
             <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
         </Content>
         <Content Include="..\dist\Drivers\HidHide_1.5.230_x64.exe">
-			<Link>Drivers\%(Filename)%(Extension)</Link>
+			<Link>Drivers/%(Filename)%(Extension)</Link>
             <CopyToOutputDirectory>Always</CopyToOutputDirectory>
 			<Visible>false</Visible>
             <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
         </Content>
         <Content Include="..\dist\Drivers\README.txt">
-			<Link>Drivers\%(Filename)%(Extension)</Link>
+			<Link>Drivers/%(Filename)%(Extension)</Link>
             <CopyToOutputDirectory>Always</CopyToOutputDirectory>
 			<Visible>false</Visible>
         </Content>
 
         <ContentWithTargetPath Include="..\thirdparty\hidapi\windows\Win32\Release\hidapi.dll">
             <CopyToOutputDirectory>Always</CopyToOutputDirectory>
-			<TargetPath>x86\%(Filename)%(Extension)</TargetPath>
+			<TargetPath>x86/%(Filename)%(Extension)</TargetPath>
             <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
         </ContentWithTargetPath>
         <ContentWithTargetPath Include="..\thirdparty\hidapi\windows\x64\Release\hidapi.dll">
             <CopyToOutputDirectory>Always</CopyToOutputDirectory>
-			<TargetPath>x64\%(Filename)%(Extension)</TargetPath>
+			<TargetPath>x64/%(Filename)%(Extension)</TargetPath>
             <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
         </ContentWithTargetPath>
 		<ContentWithTargetPath Include="..\NOTICE">

@@ -2,8 +2,17 @@
   <img src="title.png">
 </p>
 
-# BetterJoy2 v9.0.0 Beta 3
-#### What's new in BetterJoy2 (v9.0.0 Beta 3)
+# BetterJoy2 v9.0.0 Beta 4
+#### What's new in BetterJoy2 (v9.0.0 Beta 4)
+- **Selectable Virtual Controller Output Modes (Windows & Linux):**
+  - Default remains **Xbox 360** (`xbox360`), with both a **global switcher** and **per-controller overrides** (with synchronized **Joy-Con pair** mode & stereo Left/Right HD Rumble split):
+    - **Xbox 360**, **Switch Pro (Native)**, **DualSense (PS5)**, **DualShock 4 (PS4)** (now with 6-axis Gyro/Accel), and **None (DSU Only)**
+  - **Linux:** Native `/dev/uhid` virtual Switch Pro (`057e:2009`), DualSense (`054c:0ce6`), and DualShock 4 (`054c:09cc`) HID devices with Gyro & HD Rumble (automatic `/dev/uinput` fallback when `/dev/uhid` is unavailable).
+  - **Windows:** `ViGEmBus` for Xbox 360 & DualShock 4 (with 6-axis motion), and `VIIPER` (`usbip-win2` on `127.0.0.1:3242`) for native Switch Pro & DualSense.
+  - **HD Rumble Codec:** Full Switch 1 & Switch 2 dual-band HD Rumble synthesis and stereo forwarding.
+- **Integrated Linux System Rules Self-Upgrade:** Version-stamped embedded udev rules (`v2`) with automatic outdated/missing rule detection, one-click **"Update System Rules"** banner in `betterjoy-gui` (Polkit/`pkexec` + `/etc/modules-load.d/betterjoy.conf`), and `betterjoy setup-udev` CLI command — hot-reloads active virtual controllers to `/dev/uhid` without restarting.
+- **Upstream `d3xMachina/BetterJoy` Sync (Dec 2026):** Ported `hidapi 0.16.0` (`hid_read_interrupt` with dynamic Linux symbol probing so system `libhidapi-hidraw.so.0` never crashes), non-spinning reconnect timeouts (`941729f0`), `Nefarius.Drivers.HidHide 3.5.1`, single-file publish exclusions, and `UdpServer` cleanup while keeping the entire solution on `.NET 10`.
+- **Linux Polish:** High-resolution vector app logo, Freedesktop symbolic tray icon, and fixed close-time UI deadlock / D-Bus observer shutdown crash.
 - **Native Nintendo Switch 2 controller support** (Bluetooth LE & USB-C) alongside full Switch 1 controller support (`Joycon.cs` untouched):
   - **Nintendo Switch 2 Pro Controller (`0x2069`)** over BLE and USB-C
   - **Joy-Con 2 (Left `0x2067` & Right `0x2066`)** — single horizontal mode, joined dual-controller mode, and optical mouse sensor mode (place a Joy-Con 2 sensor-down on a surface; `ZL`/`ZR` = Left Click, `L`/`R` = Right Click, `L3`/`R3` = Middle Click)
@@ -76,11 +85,11 @@ BetterJoy2 now includes a **native Linux backend** (`BetterJoy.Linux` daemon + C
 ### Linux Quick Install
 
 **Option A — Prebuilt release (no .NET SDK required):**
-Download `BetterJoy2-v9.0.0-beta.3-linux-x64.tar.gz` from the [Releases tab](https://github.com/undecimer/BetterJoy2/releases/), then:
+Download `BetterJoy2-v9.0.0-beta.4-linux-x64.tar.gz` from the [Releases tab](https://github.com/undecimer/BetterJoy2/releases/), then:
 
 ```bash
-tar -xzf BetterJoy2-v9.0.0-beta.3-linux-x64.tar.gz
-cd BetterJoy2-v9.0.0-beta.3-linux-x64
+tar -xzf BetterJoy2-v9.0.0-beta.4-linux-x64.tar.gz
+cd BetterJoy2-v9.0.0-beta.4-linux-x64
 ./install.sh
 ```
 
@@ -95,7 +104,9 @@ Both options install `betterjoy` (CLI/daemon) and `betterjoy-gui` (Avalonia GUI)
 
 ### Linux Usage
 ```bash
-betterjoy doctor              # Verify /dev/uinput, libs, udev rules, Bluetooth, joycond conflict, DSU port
+betterjoy doctor              # Verify /dev/uinput, /dev/uhid, libs, udev v2, Bluetooth, DSU port
+betterjoy setup-udev          # Install/upgrade udev rules and load uinput/uhid modules
+betterjoy mode global switchpro  # Switch global output (xbox360|switchpro|dualsense|ds4|none)
 betterjoy run                 # Start daemon (DSU :26760 + USB/HID + BLE + IPC socket)
 betterjoy status              # Show connected controllers
 betterjoy pair --timeout 15   # Hold SYNC on a Switch 2 controller to pair over BLE

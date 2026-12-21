@@ -4,11 +4,15 @@ set -euo pipefail
 # Build a standalone self-contained linux-x64 release tarball for BetterJoy2.
 # Both CLI/daemon (betterjoy) and Avalonia GUI (betterjoy-gui) share one .NET 10
 # runtime inside lib/, so no .NET SDK or runtime needs to be installed by users.
-VERSION="${1:-v9.0.0-beta.3-linux}"
+VERSION="${1:-v9.0.0-beta.4}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 OUT_ROOT="$REPO_ROOT/dist-linux"
-PKG_NAME="BetterJoy2-${VERSION}-x64"
+if [[ "$VERSION" == *-linux* ]]; then
+  PKG_NAME="BetterJoy2-${VERSION}-x64"
+else
+  PKG_NAME="BetterJoy2-${VERSION}-linux-x64"
+fi
 BUNDLE_DIR="$OUT_ROOT/$PKG_NAME"
 LIB_DIR="$BUNDLE_DIR/lib"
 
@@ -104,7 +108,7 @@ fi
 
 if [[ "$INSTALL_UDEV" -eq 1 ]]; then
   echo "==> Installing udev rules (/etc/udev/rules.d/70-betterjoy.rules + 99-betterjoy-uinput.rules)..."
-  UDEV_CMD="rm -f /etc/udev/rules.d/99-betterjoy.rules && install -m 0644 '$SCRIPT_DIR/udev/70-betterjoy.rules' /etc/udev/rules.d/70-betterjoy.rules && install -m 0644 '$SCRIPT_DIR/udev/99-betterjoy-uinput.rules' /etc/udev/rules.d/99-betterjoy-uinput.rules && (modprobe uinput || true) && (modprobe uhid || true) && udevadm control --reload-rules && (udevadm trigger --subsystem-match=misc --subsystem-match=hidraw --subsystem-match=usb --subsystem-match=input || true)"
+  UDEV_CMD="rm -f /etc/udev/rules.d/99-betterjoy.rules && install -m 0644 '$SCRIPT_DIR/udev/70-betterjoy.rules' /etc/udev/rules.d/70-betterjoy.rules && install -m 0644 '$SCRIPT_DIR/udev/99-betterjoy-uinput.rules' /etc/udev/rules.d/99-betterjoy-uinput.rules && mkdir -p /etc/modules-load.d && printf 'uinput\nuhid\n' > /etc/modules-load.d/betterjoy.conf && chmod 0644 /etc/modules-load.d/betterjoy.conf && (modprobe uinput || true) && (modprobe uhid || true) && udevadm control --reload-rules && (udevadm trigger --subsystem-match=misc --subsystem-match=hidraw --subsystem-match=usb --subsystem-match=input || true) && (udevadm settle --timeout=3 || true)"
   if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
     sh -c "$UDEV_CMD"
   elif command -v pkexec >/dev/null 2>&1; then
