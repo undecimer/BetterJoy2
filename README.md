@@ -32,7 +32,7 @@
 
 #### Description
 
-Allows Nintendo Switch and Switch 2 controllers (Pro Controller, Pro Controller 2, Joy-Con, Joy-Con 2, SNES, N64, NES/Famicom, and NSO GameCube) to be used with [Cemu](http://cemu.info/) using [Cemuhook](https://sshnuke.net/cemuhook/) / `DSUController` / `SDLController`, [Citra](https://citra-emu.org/), [Dolphin](https://dolphin-emu.org/), [Yuzu](https://yuzu-emu.org/), and system-wide with generic XInput or DualShock 4 emulation via ViGEmBus.
+Allows Nintendo Switch and Switch 2 controllers (Pro Controller, Pro Controller 2, Joy-Con, Joy-Con 2, SNES, N64, NES/Famicom, and NSO GameCube) to be used with [Cemu](http://cemu.info/) using [Cemuhook](https://sshnuke.net/cemuhook/) / `DSUController` / `SDLController`, [Citra](https://citra-emu.org/), [Dolphin](https://dolphin-emu.org/), [Yuzu](https://yuzu-emu.org/), and system-wide across Windows and Linux — exposing Xbox 360 (XInput), Native Switch Pro, DualSense (PS5), or DualShock 4 virtual controllers with 6-axis motion and HD Rumble (via `/dev/uhid` & `/dev/uinput` on Linux, and `ViGEmBus` & `VIIPER` on Windows).
 
 It also allows using the gyro to control your mouse, using the Joy-Con 2 optical mouse sensor directly on a desk surface, and remapping special buttons (SL, SR, Capture, Home) to keyboard/mouse bindings.
 
@@ -49,7 +49,9 @@ It's been quite a wild ride, with nearly **590k** (!!) official download on GitH
 # Downloads
 Go to the [Releases tab](https://github.com/undecimer/BetterJoy2/releases/)!
 
-> **Requirement:** Requires the [.NET 10.0 Desktop Runtime (x64)](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) on Windows 10/11 (build `10.0.22621.0` or newer recommended for full Switch 2 BLE support).
+> **Requirements:**
+> - **Windows:** [.NET 10.0 Desktop Runtime (x64)](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) on Windows 10/11 (build `10.0.22621.0` or newer recommended for full Switch 2 BLE support).
+> - **Linux:** Self-contained `linux-x64` tarball — no `.NET` runtime installation required.
 
 # How to use
 1. Install drivers
@@ -66,14 +68,14 @@ Go to the [Releases tab](https://github.com/undecimer/BetterJoy2/releases/)!
     2. If using Joy-Cons, CemuHook will detect two controllers - each will give all buttons, but choosing one over the other just chooses preference for which hand to use for gyro controls.
     3. Turn rumble up to 70-80% if you want rumble.
 
-* You can use Pro Controllers, Joy-Cons, and NSO controllers as normal Xbox 360 (XInput) or DualShock 4 controllers on your PC - try it with Steam!
+* You can use Pro Controllers, Joy-Cons, and NSO controllers as Xbox 360 (XInput), Native Switch Pro, DualSense (PS5), or DualShock 4 controllers on your PC — switch globally or per controller (with synchronized Joy-Con pairs)!
 
 # Linux Support (Beta — Fedora / Arch / Ubuntu / SteamOS)
 
 BetterJoy2 now includes a **native Linux backend** (`BetterJoy.Linux` daemon + CLI) and a **cross-platform Avalonia desktop GUI** (`BetterJoy.App`), sharing the exact same Switch 1 & Switch 2 protocol/calibration/DSU/Opus engine via `BetterJoy.Core`.
 
 **Zero kernel modules or out-of-tree BlueZ patches required:**
-- **Virtual gamepads & input:** Built-in Linux `/dev/uinput` (Xbox 360 `xpad`, DualShock 4, Force Feedback rumble, plus relative mouse & keyboard for **Joy-Con 2 optical desk mouse**, gyro-to-mouse, and remaps on Wayland/X11/Gamescope).
+- **Virtual gamepads & input:** Native Linux `/dev/uhid` virtual **Switch Pro** (`057e:2009`), **DualSense** (`054c:0ce6`), and **DualShock 4** (`054c:09cc`) HID devices with 6-axis Gyro & HD Rumble, plus `/dev/uinput` (Xbox 360 `xpad`, Force Feedback fallback, and relative mouse & keyboard for **Joy-Con 2 optical desk mouse**, gyro-to-mouse, and remaps on Wayland/X11/Gamescope).
 - **Double-input hiding:** `EVIOCGRAB` physical evdev grab (Linux equivalent of HidHide).
 - **Switch 1 & Switch 2 USB-C:** `libhidapi-hidraw` (UTF-32 `wchar_t` aware) + `PF_NETLINK` hotplug + `libusb-1.0` vendor bulk channel (with HID output-report fallback).
 - **Switch 2 BLE wireless:** Raw `AF_BLUETOOTH` L2CAP ATT sockets (`BT_SECURITY_LOW`) + BlueZ D-Bus LE advertisement scanner (`Tmds.DBus.Protocol`) — bypasses BlueZ GATT/SMP pairing quirks!
