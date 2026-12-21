@@ -64,6 +64,7 @@ public sealed class JsonConfigProvider : IConfigProvider
         ["DragToggle"] = "false",
         ["ShowAsXInput"] = "true",
         ["ShowAsDS4"] = "false",
+        ["OutputMode"] = "xbox360",
         ["EnablePro2Audio"] = "true",
         ["EnablePro2UsbMic"] = "true",
         ["AutoSwitchPro2UsbMic"] = "false",

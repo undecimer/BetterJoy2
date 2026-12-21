@@ -12,6 +12,7 @@ using BetterJoy.Controller.Mapping;
 using BetterJoy.Linux.Config;
 using BetterJoy.Linux.Ipc;
 using BetterJoy.Linux.Switch2.Ble;
+using BetterJoy.Linux.Uhid;
 using BetterJoy.Linux.UInput;
 
 namespace BetterJoy.Linux;
@@ -31,6 +32,7 @@ public static class Program
             "locate" => await SimpleActionAsync("locate", args.Skip(1).ToArray()),
             "disconnect" => await SimpleActionAsync("disconnect", args.Skip(1).ToArray()),
             "config" => await ConfigAsync(args.Skip(1).ToArray()),
+            "mode" => await ModeAsync(args.Skip(1).ToArray()),
             "doctor" => RunDoctor(),
             "--selftest-uinput" => RunUinputSelfTest(),
             "-h" or "--help" or "help" => PrintHelp(),
@@ -103,7 +105,8 @@ public static class Program
         Console.WriteLine($"  Controllers: {status.Controllers.Count}");
         foreach (var c in status.Controllers)
         {
-            var flags = $"{c.Transport}, {c.Battery}{(c.Charging ? "+" : "")}{(c.IsJoined ? ", joined" : "")}{(c.HeadsetConnected ? ", headset" : "")}";
+            var modeLabel = c.OutputModeOverride != null ? $"{c.EffectiveOutputMode} (override)" : c.EffectiveOutputMode;
+            var flags = $"{c.Transport}, {c.Battery}{(c.Charging ? "+" : "")}, mode={modeLabel}{(c.IsJoined ? ", joined" : "")}{(c.HeadsetConnected ? ", headset" : "")}";
             Console.WriteLine($"    [P{c.PadId + 1}] {c.Name} ({flags}) — {c.SerialOrMac}");
         }
         return 0;
@@ -214,6 +217,64 @@ public static class Program
         return 1;
     }
 
+    private static async Task<int> ModeAsync(string[] args)
+    {
+        if (args.Length < 2)
+        {
+            Console.Error.WriteLine("Usage: betterjoy mode <global|pad-number|serial|path> <default|xbox360|ds4|dualsense|switchpro|none>");
+            return 1;
+        }
+
+        var target = args[0];
+        var modeRaw = args[1];
+        var client = new LinuxDaemonIpcClient();
+
+        if (string.Equals(target, "global", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!ControllerOutputModeExtensions.TryParse(modeRaw, out var parsed))
+            {
+                Console.Error.WriteLine($"Unknown mode '{modeRaw}'. Valid values: xbox360, ds4, dualsense, switchpro, none.");
+                return 1;
+            }
+
+            if (client.IsDaemonAvailable())
+            {
+                var resp = await client.CallAsync(new IpcRequest("config.set", "OutputMode", parsed.ToConfigString()));
+                if (!resp.Ok)
+                {
+                    Console.Error.WriteLine(resp.Error);
+                    return 1;
+                }
+            }
+            else
+            {
+                var provider = new JsonConfigProvider();
+                provider.SetValue("OutputMode", parsed.ToConfigString());
+                provider.SetValue("ShowAsXInput", parsed == ControllerOutputMode.Xbox360 ? "true" : "false");
+                provider.SetValue("ShowAsDS4", parsed == ControllerOutputMode.DualShock4 ? "true" : "false");
+            }
+
+            Console.WriteLine($"Global output mode set to {parsed.ToDisplayName()}.");
+            return 0;
+        }
+
+        if (!client.IsDaemonAvailable())
+        {
+            Console.Error.WriteLine("BetterJoy daemon is not running.");
+            return 1;
+        }
+
+        var modeResp = await client.CallAsync(new IpcRequest("controller.mode", target, modeRaw));
+        if (!modeResp.Ok)
+        {
+            Console.Error.WriteLine(modeResp.Error);
+            return 1;
+        }
+
+        Console.WriteLine($"mode ({target}): {modeRaw}");
+        return 0;
+    }
+
     private static int RunDoctor()
     {
         Console.WriteLine($"BetterJoy2 Linux Doctor ({BetterJoyLinuxEngine.VersionString})");
@@ -231,6 +292,16 @@ public static class Program
         {
             PrintCheck("FAIL", "/dev/uinput", $"cannot open RW (errno {Marshal.GetLastPInvokeError()}) — run linux/install.sh");
             issues++;
+        }
+
+        // 1b. /dev/uhid (native kernel HID for Switch Pro, DualSense & DS4 with Gyro & HD Rumble)
+        if (LinuxUhidNative.CanOpenUhid())
+        {
+            PrintCheck("OK", "/dev/uhid", "read/write available (native Switch Pro / DualSense / DS4 HID + Gyro + HD Rumble)");
+        }
+        else
+        {
+            PrintCheck("WARN", "/dev/uhid", "unavailable — run linux/install.sh to enable native HID Gyro & HD Rumble");
         }
 
         // 2. Native shared libraries
@@ -372,7 +443,8 @@ public static class Program
               locate <id|serial>          Vibrate controller to locate it
               disconnect <id|serial>      Disconnect controller
               config [list|get|set k v]   Read or update ~/.config/betterjoy/config.json
-              doctor                      Check uinput, libraries, udev, BT, DSU port
+              mode <global|id> <mode>     Set output mode (xbox360|switchpro|dualsense|ds4|none|default)
+              doctor                      Check uinput, uhid, libraries, udev, BT, DSU port
             """);
         return 0;
     }

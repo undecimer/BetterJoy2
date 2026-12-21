@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterJoy.Controller.Switch2;
+using BetterJoy.Hardware.Data;
 using BetterJoy.HIDApi;
 using BetterJoy.Logging;
 
@@ -382,6 +383,37 @@ public sealed class LinuxSwitch2UsbTransport : ISwitch2Transport
     }
 
     public void SetRumble(bool on) => _ = SendRumbleAsync(on);
+
+    public void SetHdRumble(SwitchHdRumbleStereo stereo) => _ = SendHdRumbleAsync(stereo);
+
+    private async Task SendHdRumbleAsync(SwitchHdRumbleStereo stereo)
+    {
+        try
+        {
+            var ct = _cts?.Token ?? CancellationToken.None;
+            var counter = Interlocked.Increment(ref _rumbleCounter);
+            if (_productId == Ns2Protocol.PidGameCubeNso)
+            {
+                var on = !stereo.IsSilent;
+                if (!_useHidCommands && _usbHandle != IntPtr.Zero)
+                {
+                    await SendCommandAsync(0x0A, 0x02, new byte[] { on ? (byte)0x01 : (byte)0x00, 0x00, 0x00, 0x00 }, ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    WriteHidReport(Ns2Protocol.BuildUsbGameCubeRumbleReport(counter, on));
+                }
+            }
+            else
+            {
+                WriteHidReport(Ns2Protocol.BuildUsbPro2HdRumbleReport(counter, stereo));
+            }
+        }
+        catch (Exception e)
+        {
+            Log($"HD Rumble write failed: {e.Message}");
+        }
+    }
 
     private async Task SendRumbleAsync(bool on)
     {

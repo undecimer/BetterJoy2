@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -72,6 +73,45 @@ public sealed partial class LinuxHidHotplugMonitor : IHidHotplugMonitor
         _logger = logger;
     }
 
+    public static bool IsBetterJoyVirtualHidraw(string? hidrawPath)
+    {
+        if (string.IsNullOrWhiteSpace(hidrawPath))
+        {
+            return false;
+        }
+
+        try
+        {
+            var name = Path.GetFileName(hidrawPath);
+            if (string.IsNullOrWhiteSpace(name) || !name.StartsWith("hidraw", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            var sysNode = $"/sys/class/hidraw/{name}";
+            var ueventPath = $"{sysNode}/device/uevent";
+            var ueventText = File.Exists(ueventPath) ? File.ReadAllText(ueventPath) : string.Empty;
+            if (ueventText.Contains("HID_PHYS=betterjoy/", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            var linkTarget = new DirectoryInfo(sysNode).LinkTarget;
+            if (!string.IsNullOrEmpty(linkTarget) &&
+                linkTarget.Contains("/virtual/misc/uhid/", StringComparison.OrdinalIgnoreCase) &&
+                ueventText.Contains("betterjoy", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        catch
+        {
+            // Ignore transient sysfs read errors during hotplug races
+        }
+
+        return false;
+    }
+
     public void Start(Action<DeviceInfo, HotplugEvent> onDeviceEvent)
     {
         if (_running)
@@ -86,6 +126,10 @@ public sealed partial class LinuxHidHotplugMonitor : IHidHotplugMonitor
             _knownByPath.Clear();
             foreach (var dev in Manager.EnumerateDevices(0, 0))
             {
+                if (IsBetterJoyVirtualHidraw(dev.Path))
+                {
+                    continue;
+                }
                 _knownByPath[dev.Path] = dev;
             }
         }
@@ -157,6 +201,11 @@ public sealed partial class LinuxHidHotplugMonitor : IHidHotplugMonitor
             var path = devName.StartsWith("/dev/", StringComparison.Ordinal) ? devName : $"/dev/{devName}";
             if (action == "add")
             {
+                if (IsBetterJoyVirtualHidraw(path))
+                {
+                    continue;
+                }
+
                 // Wait for systemd-udevd + mtp-probe to finish applying uaccess RW ACLs (up to 2.5s).
                 if (!WaitForReadWriteAccess(path, timeoutMs: 2500))
                 {
@@ -169,7 +218,7 @@ public sealed partial class LinuxHidHotplugMonitor : IHidHotplugMonitor
                 }
 
                 var found = Manager.EnumerateDevices(0, 0).FirstOrDefault(d => d.Path == path);
-                if (!string.IsNullOrEmpty(found.Path))
+                if (!string.IsNullOrEmpty(found.Path) && !IsBetterJoyVirtualHidraw(found.Path))
                 {
                     bool alreadyKnown;
                     lock (_knownByPath)

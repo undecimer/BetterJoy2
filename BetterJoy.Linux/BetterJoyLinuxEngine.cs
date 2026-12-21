@@ -17,6 +17,7 @@ using BetterJoy.Linux.Hid;
 using BetterJoy.Linux.Switch2.Audio;
 using BetterJoy.Linux.Switch2.Ble;
 using BetterJoy.Linux.Switch2.Usb;
+using BetterJoy.Linux.Uhid;
 using BetterJoy.Linux.UInput;
 using BetterJoy.Logging;
 using BetterJoy.Network.Server;
@@ -39,7 +40,9 @@ public sealed record ControllerSnapshot(
     bool IsPro2,
     bool HeadsetConnected,
     string? JoinedWith,
-    string State);
+    string State,
+    string EffectiveOutputMode = "xbox360",
+    string? OutputModeOverride = null);
 
 public sealed record EngineStatusSnapshot(
     string Version,
@@ -52,13 +55,42 @@ public sealed record EngineStatusSnapshot(
 
 public sealed record LogLine(DateTime Timestamp, string Level, string Message);
 
-internal sealed class LinuxVirtualGamepadFactory : IVirtualGamepadFactory
+internal sealed class LinuxVirtualGamepadFactory(ILogger? logger) : IVirtualGamepadFactory
 {
+    private int _warnedUhidMissing;
+
+    private bool UseUhid()
+    {
+        if (LinuxUhidNative.CanOpenUhid())
+        {
+            return true;
+        }
+
+        if (Interlocked.Exchange(ref _warnedUhidMissing, 1) == 0)
+        {
+            logger?.Log("/dev/uhid unavailable — run './linux/install.sh' to enable kernel HID Gyro & HD Rumble; using /dev/uinput fallback.", LogLevel.Warning);
+        }
+
+        return false;
+    }
+
     public IOutputControllerXbox360 CreateXbox360(ushort? vendorId = null, ushort? productId = null, string? name = null, string? mac = null)
         => new LinuxUinputXbox360(vendorId, productId, name, mac);
 
     public IOutputControllerDualShock4 CreateDualShock4(ushort? vendorId = null, ushort? productId = null, string? name = null, string? mac = null)
-        => new LinuxUinputDualShock4(vendorId, productId, name, mac);
+        => UseUhid()
+            ? new LinuxUhidDualShock4(vendorId, productId, name, mac)
+            : new LinuxUinputDualShock4(vendorId, productId, name, mac);
+
+    public IOutputControllerDualSense CreateDualSense(ushort? vendorId = null, ushort? productId = null, string? name = null, string? mac = null)
+        => UseUhid()
+            ? new LinuxUhidDualSense(vendorId, productId, name, mac)
+            : new LinuxUinputDualSense(vendorId, productId, name, mac);
+
+    public IOutputControllerSwitchPro CreateSwitchPro(ushort? vendorId = null, ushort? productId = null, string? name = null, string? mac = null)
+        => UseUhid()
+            ? new LinuxUhidSwitchPro(vendorId, productId, name, mac)
+            : new LinuxUinputSwitchPro(vendorId, productId, name, mac);
 }
 
 internal sealed class LinuxSwitch2PlatformProvider(Func<LinuxSwitch2BleManager?> getBleManager) : ISwitch2PlatformProvider
@@ -144,7 +176,8 @@ public sealed class BetterJoyLinuxEngine : IControllerUiHost, IDisposable
 
         Settings.SettingsPath = Path.Combine(JsonConfigProvider.DefaultConfigDirectory, "settings");
         RuntimeContext.ConfigProvider = _configProvider;
-        RuntimeContext.GamepadFactory = new LinuxVirtualGamepadFactory();
+        RuntimeContext.VirtualDeviceFilter = info => LinuxHidHotplugMonitor.IsBetterJoyVirtualHidraw(info.Path);
+        RuntimeContext.GamepadFactory = new LinuxVirtualGamepadFactory(_logger);
         RuntimeContext.InputInjector = _injector;
         RuntimeContext.DeviceHider = _evdevGrabber;
         RuntimeContext.Switch2Platform = new LinuxSwitch2PlatformProvider(() => _bleManager);
@@ -238,7 +271,9 @@ public sealed class BetterJoyLinuxEngine : IControllerUiHost, IDisposable
                     IsPro2: c.Type == Joycon.ControllerType.Pro2,
                     HeadsetConnected: c is Switch2Device sw2 && sw2.IsHeadsetConnected,
                     JoinedWith: c.Other != null && c.Other != c ? c.Other.Path : null,
-                    State: c.State.ToString()));
+                    State: c.State.ToString(),
+                    EffectiveOutputMode: c.EffectiveOutputMode.ToConfigString(),
+                    OutputModeOverride: c.OutputModeOverride?.ToConfigString()));
             }
         }
 
@@ -299,9 +334,56 @@ public sealed class BetterJoyLinuxEngine : IControllerUiHost, IDisposable
         return true;
     }
 
+    public bool SetControllerOutputMode(string idOrPath, string? modeOrDefault)
+    {
+        var controller = FindController(idOrPath);
+        if (controller == null) return false;
+
+        if (string.IsNullOrWhiteSpace(modeOrDefault) ||
+            string.Equals(modeOrDefault.Trim(), "default", StringComparison.OrdinalIgnoreCase))
+        {
+            controller.SetOutputModeOverride(null);
+            _logger.Log($"[P{controller.PadId + 1}] Output mode set to Default (global).");
+        }
+        else if (ControllerOutputModeExtensions.TryParse(modeOrDefault, out var parsed))
+        {
+            controller.SetOutputModeOverride(parsed);
+            _logger.Log($"[P{controller.PadId + 1}] Output mode set to {parsed.ToDisplayName()}.");
+        }
+        else
+        {
+            throw new ArgumentException($"Unknown output mode '{modeOrDefault}'. Valid values: default, xbox360, ds4, dualsense, switchpro, none.");
+        }
+
+        StateChanged?.Invoke();
+        return true;
+    }
+
     public void SetConfigValue(string key, string value)
     {
-        _configProvider.SetValue(key, value);
+        if (string.Equals(key, "OutputMode", StringComparison.OrdinalIgnoreCase) &&
+            ControllerOutputModeExtensions.TryParse(value, out var mode))
+        {
+            _configProvider.SetValue("OutputMode", mode.ToConfigString());
+            _configProvider.SetValue("ShowAsXInput", mode == ControllerOutputMode.Xbox360 ? "true" : "false");
+            _configProvider.SetValue("ShowAsDS4", mode == ControllerOutputMode.DualShock4 ? "true" : "false");
+        }
+        else if (string.Equals(key, "ShowAsXInput", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(key, "ShowAsDS4", StringComparison.OrdinalIgnoreCase))
+        {
+            _configProvider.SetValue(key, value);
+            var xOn = string.Equals(_configProvider.GetValue("ShowAsXInput"), "true", StringComparison.OrdinalIgnoreCase);
+            var dOn = string.Equals(_configProvider.GetValue("ShowAsDS4"), "true", StringComparison.OrdinalIgnoreCase);
+            var derived = dOn && !xOn
+                ? ControllerOutputMode.DualShock4
+                : (!xOn && !dOn ? ControllerOutputMode.None : ControllerOutputMode.Xbox360);
+            _configProvider.SetValue("OutputMode", derived.ToConfigString());
+        }
+        else
+        {
+            _configProvider.SetValue(key, value);
+        }
+
         _programConfig.Update();
         _manager?.ApplyAllConfigs(showErrors: false);
         StateChanged?.Invoke();

@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterJoy.Controller.Switch2;
+using BetterJoy.Hardware.Data;
 using BetterJoy.Logging;
 
 namespace BetterJoy.Linux.Switch2.Ble;
@@ -45,6 +46,9 @@ public sealed class LinuxSwitch2BleTransport : ISwitch2Transport
     private CancellationTokenSource? _rumbleCts;
     private Task? _rumbleTask;
     private volatile bool _rumbleOn;
+    private SwitchHdRumbleStereo _latestHdRumble = SwitchHdRumbleStereo.Neutral;
+    private bool _useHdRumble;
+    private readonly object _rumbleStateLock = new();
     private volatile bool _headsetConnected;
     private long _lastAudioWriteTicks;
     private int _silenceCount = 3;
@@ -314,8 +318,28 @@ public sealed class LinuxSwitch2BleTransport : ISwitch2Transport
 
     public void SetRumble(bool on)
     {
-        _rumbleOn = on;
+        lock (_rumbleStateLock)
+        {
+            _useHdRumble = false;
+            _rumbleOn = on;
+        }
         if (on)
+        {
+            Volatile.Write(ref _silenceCount, 0);
+            try { _rumbleWake.Release(); } catch (SemaphoreFullException) { }
+        }
+    }
+
+    public void SetHdRumble(SwitchHdRumbleStereo stereo)
+    {
+        var active = !stereo.IsSilent;
+        lock (_rumbleStateLock)
+        {
+            _useHdRumble = true;
+            _latestHdRumble = stereo;
+            _rumbleOn = active;
+        }
+        if (active)
         {
             Volatile.Write(ref _silenceCount, 0);
             try { _rumbleWake.Release(); } catch (SemaphoreFullException) { }
@@ -334,7 +358,16 @@ public sealed class LinuxSwitch2BleTransport : ISwitch2Transport
                     continue;
                 }
 
-                var active = _rumbleOn;
+                bool active;
+                bool useHd;
+                SwitchHdRumbleStereo hd;
+                lock (_rumbleStateLock)
+                {
+                    active = _rumbleOn;
+                    useHd = _useHdRumble;
+                    hd = _latestHdRumble;
+                }
+
                 if (!active)
                 {
                     if (Interlocked.Increment(ref _silenceCount) > 3) continue;
@@ -344,7 +377,10 @@ public sealed class LinuxSwitch2BleTransport : ISwitch2Transport
                     Volatile.Write(ref _silenceCount, 0);
                 }
 
-                _att?.WriteCommand(handle, Ns2Protocol.BuildBleRumblePayload(_productId, _rumbleCounter++, active));
+                var payload = useHd
+                    ? Ns2Protocol.BuildBleHdRumblePayload(_productId, _rumbleCounter++, active ? hd : SwitchHdRumbleStereo.Neutral)
+                    : Ns2Protocol.BuildBleRumblePayload(_productId, _rumbleCounter++, active);
+                _att?.WriteCommand(handle, payload);
                 var delayMs = Environment.TickCount64 - Volatile.Read(ref _lastAudioWriteTicks) < 200 ? 30 : 15;
                 await Task.Delay(delayMs, ct).ConfigureAwait(false);
             }

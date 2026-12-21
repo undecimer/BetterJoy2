@@ -141,6 +141,11 @@ public sealed class LinuxDaemonIpcServer : IDisposable
                 if (string.IsNullOrEmpty(req.Arg1)) return new IpcResponse(false, "Missing controller id/path.");
                 return Ok(new { ok = _engine.Disconnect(req.Arg1) });
 
+            case "controller.mode":
+                if (string.IsNullOrEmpty(req.Arg1))
+                    return new IpcResponse(false, "Usage: controller.mode <id|path> <default|xbox360|ds4|dualsense|switchpro|none>");
+                return Ok(new { ok = _engine.SetControllerOutputMode(req.Arg1, req.Arg2) });
+
             case "config.get":
                 return Ok(_engine.ConfigProvider.GetAll());
 
