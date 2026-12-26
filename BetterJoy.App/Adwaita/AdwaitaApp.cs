@@ -1,4 +1,6 @@
 using System;
+using BetterJoy.Linux.Config;
+using BetterJoy.Localization;
 
 namespace BetterJoy.App.Adwaita;
 
@@ -6,6 +8,17 @@ internal static class AdwaitaApp
 {
     public static void Run(string[] args)
     {
+        // Load saved language before creating UI/tray
+        try
+        {
+            var earlyCfg = new JsonConfigProvider();
+            L.SetLanguage(earlyCfg.GetValue("Language"));
+        }
+        catch
+        {
+            L.SetLanguage("auto");
+        }
+
         // Register GirCore native library resolvers (libglib-2.0, libgtk-4, libadwaita-1, ...)
         Adw.Module.Initialize();
 
@@ -33,7 +46,7 @@ internal static class AdwaitaApp
         {
             GLib.Functions.IdleAdd(0, () =>
             {
-                mainWindow?.Present();
+                mainWindow?.ShowAndPresent();
                 return false;
             });
         }
@@ -42,7 +55,7 @@ internal static class AdwaitaApp
         {
             GLib.Functions.IdleAdd(0, () =>
             {
-                mainWindow?.Present();
+                mainWindow?.ShowAndPresent();
                 mainWindow?.TriggerPairFromOutside();
                 return false;
             });
@@ -52,6 +65,7 @@ internal static class AdwaitaApp
         {
             GLib.Functions.IdleAdd(0, () =>
             {
+                if (mainWindow != null) mainWindow.ForceQuit = true;
                 Cleanup();
                 app.Quit();
                 return false;
@@ -62,7 +76,7 @@ internal static class AdwaitaApp
         {
             if (mainWindow != null)
             {
-                mainWindow.Present();
+                mainWindow.ShowAndPresent();
                 return;
             }
 

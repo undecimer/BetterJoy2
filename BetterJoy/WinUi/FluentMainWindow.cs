@@ -19,6 +19,7 @@ using BetterJoy.Controller;
 using BetterJoy.Controller.Mapping;
 using BetterJoy.Forms;
 using BetterJoy.Hardware.SubCommand;
+using BetterJoy.Localization;
 using BetterJoy.Logging;
 using BetterJoy.Platform;
 using BetterJoy.Properties;
@@ -38,23 +39,23 @@ namespace BetterJoy.WinUi;
 /// </summary>
 internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
 {
-    private static readonly (string Label, string Tag)[] GlobalOutputModes =
+    private static readonly (string Key, string Tag)[] GlobalOutputModes =
     [
-        ("Xbox 360 (Default)", "xbox360"),
-        ("Switch Pro (Native / VIIPER)", "switchpro"),
-        ("DualSense (PS5 / VIIPER)", "dualsense"),
-        ("DualShock 4 (Gyro + Rumble)", "ds4"),
-        ("None (DSU Only)", "none")
+        ("mode_xbox360_default", "xbox360"),
+        ("mode_switchpro", "switchpro"),
+        ("mode_dualsense", "dualsense"),
+        ("mode_ds4", "ds4"),
+        ("mode_none", "none")
     ];
 
-    private static readonly (string Label, ControllerOutputMode? Mode)[] PerControllerModes =
+    private static readonly (string Key, ControllerOutputMode? Mode)[] PerControllerModes =
     [
-        ("Default (Global)", null),
-        ("Xbox 360 (XInput)", ControllerOutputMode.Xbox360),
-        ("Switch Pro (Native / VIIPER)", ControllerOutputMode.SwitchPro),
-        ("DualSense (PS5 / VIIPER)", ControllerOutputMode.DualSense),
-        ("DualShock 4 (Gyro + Rumble)", ControllerOutputMode.DualShock4),
-        ("None (DSU Only)", ControllerOutputMode.None)
+        ("mode_default_global", null),
+        ("mode_xbox360", ControllerOutputMode.Xbox360),
+        ("mode_switchpro", ControllerOutputMode.SwitchPro),
+        ("mode_dualsense", ControllerOutputMode.DualSense),
+        ("mode_ds4", ControllerOutputMode.DualShock4),
+        ("mode_none", ControllerOutputMode.None)
     ];
 
     private readonly Logger? _logger;
@@ -62,6 +63,7 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
     private readonly MainFormConfig _formConfig;
     private readonly Dictionary<int, IControllerDevice> _controllers = [];
     private readonly Dictionary<int, BatteryLevel> _batteryLevels = [];
+    private readonly HashSet<string> _expandedPaths = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, BitmapImage?> _iconCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly StringBuilder _logBuffer = new();
     private readonly WinForms.NotifyIcon _notifyIcon;
@@ -88,6 +90,7 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
     private bool _loadingConfig;
     private bool _closing;
     private bool _allowClose;
+    private bool _forceQuit;
 
     bool IControllerUiHost.AllowCalibration => _formConfig.AllowCalibration;
 
@@ -96,6 +99,7 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
         _logger = logger;
         _formConfig = new MainFormConfig(_logger);
         _formConfig.Update();
+        L.SetLanguage(_formConfig.Language);
 
         _calibration = new ControllerCalibrationRunner(
             _logger,
@@ -146,24 +150,24 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
         navBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         var tabs = new StackPanel { Orientation = Orientation.Horizontal };
-        tabs.Children.Add(CreateTabButton("controllers", "Controllers"));
-        tabs.Children.Add(CreateTabButton("settings", "Settings"));
-        tabs.Children.Add(CreateTabButton("tools", "Drivers & Tools"));
-        tabs.Children.Add(CreateTabButton("logs", "Logs"));
+        tabs.Children.Add(CreateTabButton("controllers", L.T("tab_controllers")));
+        tabs.Children.Add(CreateTabButton("settings", L.T("tab_settings")));
+        tabs.Children.Add(CreateTabButton("tools", L.T("tab_tools")));
+        tabs.Children.Add(CreateTabButton("logs", L.T("tab_logs")));
         navBar.Children.Add(tabs);
 
         var outputRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         outputRow.Children.Add(new WpfTextBlock
         {
-            Text = "Output:",
+            Text = L.T("label_default_output") + ":",
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 8, 0),
             Opacity = 0.78
         });
         _globalOutputCombo = new ComboBox { Width = 210, VerticalAlignment = VerticalAlignment.Center };
-        foreach (var (label, tag) in GlobalOutputModes)
+        foreach (var (key, tag) in GlobalOutputModes)
         {
-            _globalOutputCombo.Items.Add(new ComboBoxItem { Content = label, Tag = tag });
+            _globalOutputCombo.Items.Add(new ComboBoxItem { Content = L.T(key), Tag = tag });
         }
         _globalOutputCombo.SelectionChanged += async (_, _) => await OnGlobalOutputChangedAsync();
         outputRow.Children.Add(_globalOutputCombo);
@@ -216,8 +220,12 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
     private WinForms.NotifyIcon CreateTrayIcon()
     {
         var menu = new WinForms.ContextMenuStrip();
-        menu.Items.Add("Show BetterJoy2", null, (_, _) => ShowFromTray());
-        menu.Items.Add("Exit", null, (_, _) => Dispatcher.BeginInvoke(Close));
+        menu.Items.Add(L.T("tray_show"), null, (_, _) => ShowFromTray());
+        menu.Items.Add(L.T("tray_quit"), null, (_, _) =>
+        {
+            _forceQuit = true;
+            Dispatcher.BeginInvoke(Close);
+        });
 
         var icon = new WinForms.NotifyIcon
         {
@@ -272,8 +280,8 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
         var header = new Grid { Margin = new Thickness(2, 0, 2, 10) };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        header.Children.Add(new WpfTextBlock { Text = "Connected Controllers", FontSize = 15, FontWeight = FontWeights.SemiBold });
-        countText = new WpfTextBlock { Text = "0 connected", Opacity = 0.72, VerticalAlignment = VerticalAlignment.Center };
+        header.Children.Add(new WpfTextBlock { Text = L.T("label_connected"), FontSize = 15, FontWeight = FontWeights.SemiBold });
+        countText = new WpfTextBlock { Text = ControllerDisplayHelper(0, 0), Opacity = 0.72, VerticalAlignment = VerticalAlignment.Center };
         Grid.SetColumn(countText, 1);
         header.Children.Add(countText);
         outer.Children.Add(header);
@@ -288,7 +296,7 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
                 {
                     new WpfTextBlock
                     {
-                        Text = "No Switch Controllers Connected",
+                        Text = L.T("empty_title"),
                         FontSize = 16,
                         FontWeight = FontWeights.SemiBold,
                         HorizontalAlignment = HorizontalAlignment.Center,
@@ -296,8 +304,10 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
                     },
                     new WpfTextBlock
                     {
-                        Text = "Pair a Pro Controller 1/2, Joy-Con 1/2, or NSO GameCube over Bluetooth or USB-C.",
+                        Text = L.T("empty_desc"),
                         Opacity = 0.75,
+                        TextWrapping = TextWrapping.Wrap,
+                        TextAlignment = TextAlignment.Center,
                         HorizontalAlignment = HorizontalAlignment.Center
                     }
                 }
@@ -321,7 +331,7 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
             Settings.SetValue("StartInTray", startInTrayToggle.IsChecked == true ? "1" : "0");
             Settings.Save();
         };
-        stack.Children.Add(MakeCardRow("Start in Tray", "Minimize BetterJoy2 to the notification area at launch", startInTrayToggle));
+        stack.Children.Add(MakeCardRow(L.T("win_start_tray"), L.T("win_start_tray_sub"), startInTrayToggle));
 
         var startOnBootToggle = new ToggleSwitch { IsChecked = IsRunOnBootSet() };
         startOnBootToggle.Click += (_, _) =>
@@ -336,7 +346,7 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
                 startOnBootToggle.IsChecked = !startOnBootToggle.IsChecked;
             }
         };
-        stack.Children.Add(MakeCardRow("Run on Windows Startup", "Automatically start BetterJoy2 when signing in", startOnBootToggle));
+        stack.Children.Add(MakeCardRow(L.T("win_start_boot"), L.T("win_start_boot_sub"), startOnBootToggle));
 
         var allKeys = ConfigurationManager.AppSettings.AllKeys;
         foreach (var key in allKeys)
@@ -352,7 +362,7 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
 
     private FrameworkElement BuildConfigEditor(string key, string value)
     {
-        if (key is "DebugType" or "GyroToJoyOrMouse" or "DoNotRejoinJoycons" or "SticksShape" or "OutputMode")
+        if (key is "DebugType" or "GyroToJoyOrMouse" or "DoNotRejoinJoycons" or "SticksShape" or "OutputMode" or "CloseBehavior" or "Language")
         {
             var combo = new ComboBox { Width = 190 };
             var items = key switch
@@ -362,6 +372,8 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
                 "DoNotRejoinJoycons" => Enum.GetValues<Joycon.Orientation>().Select(e => e.ToString().ToLowerInvariant()).ToList(),
                 "SticksShape" => Enum.GetValues<Joycon.StickShape>().Select(e => e.ToString().ToLowerInvariant()).ToList(),
                 "OutputMode" => ["xbox360", "switchpro", "dualsense", "ds4", "none"],
+                "CloseBehavior" => ["ask", "tray", "quit"],
+                "Language" => L.SupportedLanguages.Select(l => l.Code).ToList(),
                 _ => []
             };
             var sel = 0;
@@ -378,6 +390,10 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
                 if (key == "OutputMode")
                 {
                     SyncGlobalOutputCombo();
+                }
+                else if (key == "Language")
+                {
+                    L.SetLanguage(chosen);
                 }
             };
             return combo;
@@ -547,31 +563,65 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
 
     private void RebuildControllerCards()
     {
-        var list = _controllers.Values.OrderBy(c => c.PadId).ToList();
-        _controllerCountText.Text = list.Count == 1 ? "1 connected" : $"{list.Count} connected";
-        _emptyStateCard.Visibility = list.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        var ordered = _controllers.Values.OrderBy(c => RuntimeContext.Mgr?.GetLogicalPlayerIndex(c) ?? c.PadId).ThenBy(c => c.PadId).ToList();
+        var seen = new HashSet<IControllerDevice>();
+        var items = new List<(int PlayerNum, IControllerDevice Primary, IControllerDevice? Secondary)>();
+
+        foreach (var c in ordered)
+        {
+            if (!seen.Add(c)) continue;
+            if (c.IsJoined && c.Other != null && c.Other != c && seen.Add(c.Other))
+            {
+                var left = c.IsLeft ? c : c.Other;
+                var right = c.IsLeft ? c.Other : c;
+                var pNum = (RuntimeContext.Mgr?.GetLogicalPlayerIndex(left) ?? Math.Min(left.PadId, right.PadId)) + 1;
+                items.Add((pNum, left, right));
+            }
+            else
+            {
+                var pNum = (RuntimeContext.Mgr?.GetLogicalPlayerIndex(c) ?? c.PadId) + 1;
+                items.Add((pNum, c, null));
+            }
+        }
+
+        _controllerCountText.Text = ControllerDisplayHelper(items.Count, ordered.Count);
+        _emptyStateCard.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
         _controllersStack.Children.Clear();
-        foreach (var controller in list)
+        foreach (var (playerNum, primary, secondary) in items)
         {
-            _controllersStack.Children.Add(BuildControllerCard(controller));
+            _controllersStack.Children.Add(BuildControllerCard(playerNum, primary, secondary));
         }
     }
 
-    private FrameworkElement BuildControllerCard(IControllerDevice controller)
+    private static string ControllerDisplayHelper(int players, int devices)
     {
+        var p = players == 1 ? L.T("count_player_one") : L.F("count_player_many", players);
+        return devices != players ? $"{p} {L.F("count_devices", devices)}" : p;
+    }
+
+    private static string FormatDeviceBattery(IControllerDevice c, BatteryLevel lvl)
+    {
+        var label = L.BatteryLabel(lvl.ToString());
+        var pct = c.BatteryPercent >= 0 ? $"{label} ({c.BatteryPercent}%)" : label;
+        return c.Charging ? $"{pct} ({L.T("label_charging")})" : pct;
+    }
+
+    private FrameworkElement BuildControllerCard(int playerNum, IControllerDevice controller, IControllerDevice? secondary)
+    {
+        var isPair = secondary != null;
         var headerGrid = new Grid();
         headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        var bmp = LoadControllerIcon(controller);
+        var bmp = LoadControllerIcon(controller, secondary);
         if (bmp != null)
         {
             headerGrid.Children.Add(new System.Windows.Controls.Image
             {
                 Source = bmp,
-                Width = 40,
+                Width = isPair ? 48 : 40,
                 Height = 40,
                 Margin = new Thickness(0, 0, 12, 0),
                 VerticalAlignment = VerticalAlignment.Center
@@ -580,16 +630,29 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
 
         var titleStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         Grid.SetColumn(titleStack, 1);
+        var titleName = isPair
+            ? (controller.Type is Joycon.ControllerType.Joycon2Left or Joycon.ControllerType.Joycon2Right ? L.T("pair_jc2_title") : L.T("pair_jc_title"))
+            : controller.GetControllerName();
         titleStack.Children.Add(new WpfTextBlock
         {
-            Text = $"P{controller.PadId + 1} · {controller.Type}{(controller.IsJoined ? " (Joined)" : "")}",
+            Text = $"P{playerNum} · {titleName}",
             FontSize = 14,
             FontWeight = FontWeights.SemiBold
         });
-        var bat = _batteryLevels.TryGetValue(controller.PadId, out var lvl) ? lvl.ToString() : "Unknown";
+        var lvl1 = _batteryLevels.TryGetValue(controller.PadId, out var l1) ? l1 : controller.Battery;
+        string subtitle;
+        if (isPair && secondary != null)
+        {
+            var lvl2 = _batteryLevels.TryGetValue(secondary.PadId, out var l2) ? l2 : secondary.Battery;
+            subtitle = $"L: {FormatDeviceBattery(controller, lvl1)} · R: {FormatDeviceBattery(secondary, lvl2)}";
+        }
+        else
+        {
+            subtitle = $"{FormatDeviceBattery(controller, lvl1)} · {controller.SerialOrMac}";
+        }
         titleStack.Children.Add(new WpfTextBlock
         {
-            Text = $"{bat}{(controller.Charging ? " (Charging)" : "")} · {controller.SerialOrMac}",
+            Text = subtitle,
             FontSize = 11.5,
             Opacity = 0.72
         });
@@ -597,12 +660,14 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         Grid.SetColumn(actions, 2);
-        var locateBtn = new Wpf.Ui.Controls.Button { Content = "Locate", Margin = new Thickness(0, 0, 6, 0) };
+        var locateBtn = new Wpf.Ui.Controls.Button { Content = L.T("btn_locate"), Margin = new Thickness(0, 0, 6, 0) };
         locateBtn.Click += async (_, _) =>
         {
             controller.SetRumble(160f, 320f, 1f, 1f);
+            secondary?.SetRumble(160f, 320f, 1f, 1f);
             await Task.Delay(300);
             controller.SetRumble(160f, 320f, 0f, 0f);
+            secondary?.SetRumble(160f, 320f, 0f, 0f);
         };
         actions.Children.Add(locateBtn);
 
@@ -610,7 +675,7 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
         {
             var joinBtn = new Wpf.Ui.Controls.Button
             {
-                Content = controller.IsJoined ? "Split" : "Join",
+                Content = isPair || controller.IsJoined ? L.T("btn_split") : L.T("btn_join"),
                 Margin = new Thickness(0, 0, 6, 0)
             };
             joinBtn.Click += (_, _) => Program.Mgr?.JoinOrSplitJoycon(controller);
@@ -619,7 +684,7 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
 
         if (_formConfig.AllowCalibration)
         {
-            var calBtn = new Wpf.Ui.Controls.Button { Content = "Calibrate" };
+            var calBtn = new Wpf.Ui.Controls.Button { Content = L.T("btn_calibrate") };
             calBtn.Click += (_, _) =>
             {
                 SelectTab("logs");
@@ -634,7 +699,7 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
         modePanel.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         modePanel.Children.Add(new WpfTextBlock
         {
-            Text = controller.IsJoined ? "Pair Output Mode" : "Output Mode Override",
+            Text = isPair ? L.T("label_pair_mode") : L.T("label_output_mode"),
             VerticalAlignment = VerticalAlignment.Center,
             Opacity = 0.8
         });
@@ -643,7 +708,7 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
         var selIdx = 0;
         for (var i = 0; i < PerControllerModes.Length; i++)
         {
-            modeCombo.Items.Add(new ComboBoxItem { Content = PerControllerModes[i].Label, Tag = PerControllerModes[i].Mode });
+            modeCombo.Items.Add(new ComboBoxItem { Content = L.T(PerControllerModes[i].Key), Tag = PerControllerModes[i].Mode });
             if (PerControllerModes[i].Mode == controller.OutputModeOverride) selIdx = i;
         }
         modeCombo.SelectedIndex = selIdx;
@@ -654,24 +719,28 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
             try
             {
                 controller.SetOutputModeOverride(modeOverride);
-                AppendLog($"[P{controller.PadId + 1}] Output mode set to {modeOverride?.ToDisplayName() ?? "Default (global)"}.");
+                AppendLog($"[P{playerNum}] Output mode set to {modeOverride?.ToDisplayName() ?? "Default (global)"}.");
                 _ = CheckDriverReadinessAsync();
             }
             catch (Exception ex)
             {
-                _logger?.Log($"[P{controller.PadId + 1}] Failed to switch output mode.", ex);
+                _logger?.Log($"[P{playerNum}] Failed to switch output mode.", ex);
             }
         };
         Grid.SetColumn(modeCombo, 1);
         modePanel.Children.Add(modeCombo);
 
-        return new CardExpander
+        var expandKey = controller.Path;
+        var expander = new CardExpander
         {
-            IsExpanded = true,
+            IsExpanded = _expandedPaths.Contains(expandKey),
             Margin = new Thickness(0, 0, 0, 10),
             Header = headerGrid,
             Content = modePanel
         };
+        expander.Expanded += (_, _) => _expandedPaths.Add(expandKey);
+        expander.Collapsed += (_, _) => _expandedPaths.Remove(expandKey);
+        return expander;
     }
 
     private void SyncGlobalOutputCombo()
@@ -778,6 +847,35 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
     private async void OnWindowClosing(object? sender, CancelEventArgs e)
     {
         if (_allowClose) return;
+
+        if (!_forceQuit)
+        {
+            var behavior = (_formConfig.CloseBehavior ?? "ask").Trim().ToLowerInvariant();
+            if (behavior == "tray")
+            {
+                e.Cancel = true;
+                HideToTray();
+                return;
+            }
+            if (behavior == "ask")
+            {
+                e.Cancel = true;
+                var choice = ShowClosePrompt(out var remember);
+                if (choice == "tray")
+                {
+                    if (remember) await SaveAppSettingAsync("CloseBehavior", "tray");
+                    HideToTray();
+                    return;
+                }
+                if (choice != "quit")
+                {
+                    return;
+                }
+                if (remember) await SaveAppSettingAsync("CloseBehavior", "quit");
+                _forceQuit = true;
+            }
+        }
+
         e.Cancel = true;
         if (_closing) return;
         _closing = true;
@@ -793,6 +891,41 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
         await Program.Stop();
         _allowClose = true;
         Close();
+    }
+
+    private string ShowClosePrompt(out bool remember)
+    {
+        var result = "cancel";
+        var rememberBox = new CheckBox { Content = L.T("close_remember"), Margin = new Thickness(0, 10, 0, 14) };
+        var dlg = new Window
+        {
+            Owner = this,
+            Title = L.T("close_title"),
+            Width = 400,
+            SizeToContent = SizeToContent.Height,
+            ResizeMode = ResizeMode.NoResize,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        var cancelBtn = new WpfButton { Content = L.T("btn_cancel"), Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(0, 0, 8, 0) };
+        var trayBtn = new WpfButton { Content = L.T("close_btn_tray"), Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(0, 0, 8, 0) };
+        var quitBtn = new WpfButton { Content = L.T("close_btn_quit"), Padding = new Thickness(12, 6, 12, 6) };
+        cancelBtn.Click += (_, _) => { result = "cancel"; dlg.Close(); };
+        trayBtn.Click += (_, _) => { result = "tray"; dlg.Close(); };
+        quitBtn.Click += (_, _) => { result = "quit"; dlg.Close(); };
+        dlg.Content = new StackPanel
+        {
+            Margin = new Thickness(20),
+            Children =
+            {
+                new WpfTextBlock { Text = L.T("close_title"), FontSize = 15, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) },
+                new WpfTextBlock { Text = L.T("close_body"), TextWrapping = TextWrapping.Wrap },
+                rememberBox,
+                new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Children = { cancelBtn, trayBtn, quitBtn } }
+            }
+        };
+        dlg.ShowDialog();
+        remember = rememberBox.IsChecked == true;
+        return result;
     }
 
     private void OnMessageLogged(string message, LogLevel level, Exception? e)
@@ -812,44 +945,27 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
         });
     }
 
-    private BitmapImage? LoadControllerIcon(IControllerDevice c)
+    private BitmapSource? LoadControllerIcon(IControllerDevice l, IControllerDevice? r)
     {
-        var stem = c.Type switch
-        {
-            Joycon.ControllerType.Pro or Joycon.ControllerType.Pro2 or Joycon.ControllerType.GameCubeNSO => "pro",
-            Joycon.ControllerType.JoyconLeft or Joycon.ControllerType.Joycon2Left => c.IsJoined ? "jc_left" : "jc_left_s",
-            Joycon.ControllerType.JoyconRight or Joycon.ControllerType.Joycon2Right => c.IsJoined ? "jc_right" : "jc_right_s",
-            Joycon.ControllerType.SNES => "snes",
-            Joycon.ControllerType.NES => "nes",
-            Joycon.ControllerType.N64 => "n64",
-            Joycon.ControllerType.FamicomI => "famicom_i",
-            Joycon.ControllerType.FamicomII => "famicom_ii",
-            _ => "cross"
-        };
-        if (c.Charging && stem != "cross") stem += "_charging";
-
-        if (_iconCache.TryGetValue(stem, out var cached)) return cached;
-
         try
         {
-            using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream($"BetterJoy.Icons.{stem}.png");
-            if (stream == null)
-            {
-                _iconCache[stem] = null;
-                return null;
-            }
-            var bmp = new BitmapImage();
-            bmp.BeginInit();
-            bmp.CacheOption = BitmapCacheOption.OnLoad;
-            bmp.StreamSource = stream;
-            bmp.EndInit();
-            bmp.Freeze();
-            _iconCache[stem] = bmp;
-            return bmp;
+            var width = r != null ? 56 : 48;
+            const int height = 48;
+            var rgba = r != null
+                ? ControllerIconRenderer.RenderJoinedPairRgba(
+                    l.Type.ToString(), l.BodyColorHex, l.ButtonColorHex, l.AccentColorHex, l.Charging,
+                    r.Type.ToString(), r.BodyColorHex, r.ButtonColorHex, r.AccentColorHex, r.Charging,
+                    width, height)
+                : ControllerIconRenderer.RenderSingleRgba(
+                    l.Type.ToString(), l.BodyColorHex, l.ButtonColorHex, l.AccentColorHex, l.Charging,
+                    width, height);
+            var bgra = ControllerIconRenderer.ConvertRgbaToBgra(rgba);
+            var bs = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null, bgra, width * 4);
+            bs.Freeze();
+            return bs;
         }
         catch
         {
-            _iconCache[stem] = null;
             return null;
         }
     }
@@ -874,6 +990,10 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
     {
         "OutputMode" => "Global virtual controller mode (xbox360, switchpro, dualsense, ds4, none)",
         "GyroToJoyOrMouse" => "Map gyroscope input to mouse or analog stick",
+        "GyroTarget" => "Controller Serial/MAC for Gyro to Mouse / Stick (or 'all')",
+        "CloseBehavior" => L.T("set_close_behavior_sub"),
+        "Language" => L.T("set_language_sub"),
+        "Pro2AudioMirror" => L.T("set_pro2_mirror_sub"),
         "MotionServer" => "Enable Cemuhook DSU motion UDP server",
         "UseHIDHide" => "Hide physical Switch controllers via HidHide",
         "EnableRumble" => "Forward game rumble/force feedback to controllers",

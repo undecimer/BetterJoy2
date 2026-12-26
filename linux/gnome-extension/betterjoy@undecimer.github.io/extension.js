@@ -11,21 +11,22 @@ import * as QuickSettings from 'resource:///org/gnome/shell/ui/quickSettings.js'
 import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import { callDaemonIpc } from './ipc.js';
+import { resolveLang, t, batteryLabel } from './i18n.js';
 
 const GLOBAL_MODES = [
-    { tag: 'xbox360', label: 'Xbox 360 (Default)', short: 'X360' },
-    { tag: 'switchpro', label: 'Switch Pro (Native)', short: 'Switch Pro' },
-    { tag: 'dualsense', label: 'DualSense (PS5)', short: 'DualSense' },
-    { tag: 'ds4', label: 'DualShock 4 (PS4)', short: 'DS4' },
-    { tag: 'none', label: 'None (DSU Only)', short: 'DSU Only' },
+    { tag: 'xbox360', key: 'mode_xbox360', short: 'X360' },
+    { tag: 'switchpro', key: 'mode_switchpro', short: 'Switch Pro' },
+    { tag: 'dualsense', key: 'mode_dualsense', short: 'DualSense' },
+    { tag: 'ds4', key: 'mode_ds4', short: 'DS4' },
+    { tag: 'none', key: 'mode_none', short: 'DSU Only' },
 ];
 
 const CYCLE_MODES = ['default', 'xbox360', 'switchpro', 'dualsense', 'ds4', 'none'];
 
-function formatModeShort(mode, hasOverride = false) {
+function formatModeShort(lang, mode, hasOverride = false) {
     const key = String(mode || 'xbox360').toLowerCase();
     const label = GLOBAL_MODES.find((m) => m.tag === key)?.short
-        ?? (key === 'default' ? 'Default' : 'X360');
+        ?? (key === 'default' ? t(lang, 'mode_default') : 'X360');
     return hasOverride ? `${label}*` : label;
 }
 
@@ -55,6 +56,45 @@ function launchBetterJoyGui() {
     }
 }
 
+function groupControllers(controllers) {
+    const byPath = new Map();
+    for (const c of controllers) {
+        byPath.set(c.Path, c);
+    }
+
+    const ordered = [...controllers].sort((a, b) => {
+        const pa = a.PlayerNumber > 0 ? a.PlayerNumber : (a.PadId + 1);
+        const pb = b.PlayerNumber > 0 ? b.PlayerNumber : (b.PadId + 1);
+        return pa !== pb ? pa - pb : a.PadId - b.PadId;
+    });
+
+    const seen = new Set();
+    const groups = [];
+    for (const c of ordered) {
+        if (seen.has(c.Path)) continue;
+        seen.add(c.Path);
+
+        if (c.IsJoined && c.JoinedWith && c.JoinedWith !== c.Path && byPath.has(c.JoinedWith)) {
+            const other = byPath.get(c.JoinedWith);
+            if (!seen.has(other.Path)) {
+                seen.add(other.Path);
+                const left = c.IsLeft ? c : other;
+                const right = c.IsLeft ? other : c;
+                const playerNumber = c.PlayerNumber > 0 ? c.PlayerNumber : Math.min(left.PadId, right.PadId) + 1;
+                groups.push({ playerNumber, primary: left, secondary: right });
+                continue;
+            }
+        }
+
+        groups.push({
+            playerNumber: c.PlayerNumber > 0 ? c.PlayerNumber : (c.PadId + 1),
+            primary: c,
+            secondary: null,
+        });
+    }
+    return groups;
+}
+
 const BetterJoyToggle = GObject.registerClass(
     class BetterJoyToggle extends QuickSettings.QuickMenuToggle {
         _init(extensionPath) {
@@ -72,6 +112,7 @@ const BetterJoyToggle = GObject.registerClass(
             this._pairing = false;
             this._lastStatus = null;
             this._globalMode = 'xbox360';
+            this._lang = resolveLang('auto');
             this._lastRenderSig = '';
 
             this.connect('clicked', () => {
@@ -128,6 +169,7 @@ const BetterJoyToggle = GObject.registerClass(
 
             if (cfgResp && cfgResp.Ok && cfgResp.Data) {
                 const cfg = cfgResp.Data;
+                this._lang = resolveLang(cfg.Language || 'auto');
                 const om = cfg.OutputMode;
                 if (om) {
                     this._globalMode = String(om).toLowerCase();
@@ -147,13 +189,13 @@ const BetterJoyToggle = GObject.registerClass(
             this._actionsSection.removeAll();
 
             const pairItem = new PopupMenu.PopupMenuItem(
-                this._pairing ? 'Scanning (hold SYNC)…' : 'Pair Switch 2 (BLE — 15s)',
+                t(this._lang, this._pairing ? 'scanning' : 'pair'),
             );
             pairItem.setSensitive(!this._pairing && this._lastStatus !== null);
             pairItem.connect('activate', () => this._runPair());
             this._actionsSection.addMenuItem(pairItem);
 
-            const openItem = new PopupMenu.PopupMenuItem('Open BetterJoy2');
+            const openItem = new PopupMenu.PopupMenuItem(t(this._lang, 'open_app'));
             openItem.connect('activate', () => {
                 Main.panel.statusArea.quickSettings.menu?.close();
                 launchBetterJoyGui();
@@ -185,7 +227,7 @@ const BetterJoyToggle = GObject.registerClass(
 
             this._pairing = true;
             this._buildActionsSection();
-            Main.notify('BetterJoy2', 'Scanning for Switch 2 controller (hold SYNC for 15s)…');
+            Main.notify('BetterJoy2', t(this._lang, 'scan_notify'));
 
             const resp = await callDaemonIpc({ Method: 'pair', TimeoutSec: 15 }, 20);
             this._pairing = false;
@@ -194,11 +236,11 @@ const BetterJoyToggle = GObject.registerClass(
             }
 
             if (resp && resp.Ok && resp.Data?.paired) {
-                Main.notify('BetterJoy2', `Paired: ${resp.Data.paired}`);
+                Main.notify('BetterJoy2', t(this._lang, 'paired', resp.Data.paired));
             } else if (resp && !resp.Ok && resp.Error) {
-                Main.notify('BetterJoy2', `Pairing failed: ${resp.Error}`);
+                Main.notify('BetterJoy2', t(this._lang, 'pair_fail', resp.Error));
             } else {
-                Main.notify('BetterJoy2', 'No Switch 2 controller paired within 15s.');
+                Main.notify('BetterJoy2', t(this._lang, 'no_pair'));
             }
 
             this._buildActionsSection();
@@ -210,40 +252,47 @@ const BetterJoyToggle = GObject.registerClass(
                 return;
             }
 
+            const lang = this._lang;
             const status = this._lastStatus;
             const controllers = Array.isArray(status?.Controllers) ? status.Controllers : [];
 
             if (!status) {
                 this.checked = false;
-                this.subtitle = 'Stopped';
-                this.menu.setHeader(this._gicon, 'BetterJoy2', 'Daemon not running');
+                this.subtitle = t(lang, 'stopped');
+                this.menu.setHeader(this._gicon, 'BetterJoy2', t(lang, 'daemon_offline'));
             } else if (controllers.length === 0) {
                 this.checked = false;
-                this.subtitle = formatModeShort(this._globalMode);
-                const dsuText = status.MotionServerRunning ? 'DSU On' : 'DSU Off';
+                this.subtitle = formatModeShort(lang, this._globalMode);
+                const dsuText = t(lang, status.MotionServerRunning ? 'dsu_on' : 'dsu_off');
                 this.menu.setHeader(this._gicon, 'BetterJoy2', `${status.Version || ''} · ${dsuText}`);
             } else {
                 this.checked = true;
-                const first = controllers[0];
-                const modeLabel = formatModeShort(first.EffectiveOutputMode, Boolean(first.OutputModeOverride));
-                this.subtitle = controllers.length === 1
-                    ? `${modeLabel} · ${first.Battery}${first.Charging ? ' ⚡' : ''}`
-                    : `${controllers.length} connected · ${formatModeShort(this._globalMode)}`;
-                const dsuText = status.MotionServerRunning ? 'DSU On' : 'DSU Off';
+                const grouped = groupControllers(controllers);
+                const first = grouped[0];
+                const modeLabel = formatModeShort(lang, first.primary.EffectiveOutputMode, Boolean(first.primary.OutputModeOverride));
+                const b1 = batteryLabel(lang, first.primary.Battery, first.primary.BatteryPercent);
+                const pText = grouped.length === 1 ? t(lang, 'player_one') : t(lang, 'player_many', grouped.length);
+                this.subtitle = grouped.length === 1
+                    ? (first.secondary
+                        ? `${modeLabel} · L:${b1} R:${batteryLabel(lang, first.secondary.Battery, first.secondary.BatteryPercent)}`
+                        : `${modeLabel} · ${b1}${first.primary.Charging ? ' ⚡' : ''}`)
+                    : `${pText} · ${formatModeShort(lang, this._globalMode)}`;
+                const dsuText = t(lang, status.MotionServerRunning ? 'dsu_on' : 'dsu_off');
                 this.menu.setHeader(
                     this._gicon,
                     'BetterJoy2',
-                    `${status.Version || ''} · ${controllers.length} connected · ${dsuText}`,
+                    `${status.Version || ''} · ${pText} · ${dsuText}`,
                 );
             }
 
             const sig = JSON.stringify({
+                lang,
                 online: status !== null,
                 mode: this._globalMode,
                 pairing: this._pairing,
                 controllers: controllers.map((c) => [
-                    c.Path, c.PadId, c.Name, c.Transport, c.Battery,
-                    c.Charging, c.IsJoined, c.IsJoycon, c.EffectiveOutputMode, c.OutputModeOverride,
+                    c.Path, c.PlayerNumber, c.PadId, c.Name, c.Transport, c.Battery, c.BatteryPercent,
+                    c.Charging, c.IsJoined, c.JoinedWith, c.IsJoycon, c.EffectiveOutputMode, c.OutputModeOverride,
                 ]),
             });
 
@@ -254,7 +303,7 @@ const BetterJoyToggle = GObject.registerClass(
 
             this._modeSection.removeAll();
             for (const mode of GLOBAL_MODES) {
-                const item = new PopupMenu.PopupMenuItem(mode.label);
+                const item = new PopupMenu.PopupMenuItem(t(lang, mode.key));
                 item.setOrnament(
                     this._globalMode === mode.tag
                         ? PopupMenu.Ornament.CHECK
@@ -267,33 +316,46 @@ const BetterJoyToggle = GObject.registerClass(
 
             this._controllersSection.removeAll();
             if (!status) {
-                const offItem = new PopupMenu.PopupMenuItem('Start BetterJoy2 to manage controllers');
+                const offItem = new PopupMenu.PopupMenuItem(t(lang, 'start_prompt'));
                 offItem.setSensitive(false);
                 offItem.label?.add_style_class_name('betterjoy-qs-empty');
                 this._controllersSection.addMenuItem(offItem);
             } else if (controllers.length === 0) {
-                const emptyItem = new PopupMenu.PopupMenuItem('No controllers connected');
+                const emptyItem = new PopupMenu.PopupMenuItem(t(lang, 'empty'));
                 emptyItem.setSensitive(false);
                 emptyItem.label?.add_style_class_name('betterjoy-qs-empty');
                 this._controllersSection.addMenuItem(emptyItem);
             } else {
-                for (const c of controllers) {
-                    const modeShort = formatModeShort(c.EffectiveOutputMode, Boolean(c.OutputModeOverride));
-                    const battery = `${c.Battery}${c.Charging ? ' ⚡' : ''}`;
-                    const label = `P${c.PadId + 1} · ${c.Name} (${c.Transport} · ${battery} · ${modeShort})`;
+                const grouped = groupControllers(controllers);
+                for (const g of grouped) {
+                    const c = g.primary;
+                    const modeShort = formatModeShort(lang, c.EffectiveOutputMode, Boolean(c.OutputModeOverride));
+                    const title = g.secondary
+                        ? t(lang, String(c.Type).includes('2') ? 'pair_jc2' : 'pair_jc')
+                        : c.Name;
+                    const bl = batteryLabel(lang, c.Battery, c.BatteryPercent);
+                    const battery = g.secondary
+                        ? `L: ${bl}${c.Charging ? ' ⚡' : ''} · R: ${batteryLabel(lang, g.secondary.Battery, g.secondary.BatteryPercent)}${g.secondary.Charging ? ' ⚡' : ''}`
+                        : `${bl}${c.Charging ? ' ⚡' : ''}`;
+                    const label = `P${g.playerNumber} · ${title} (${c.Transport} · ${battery} · ${modeShort})`;
                     const ctrlItem = new PopupMenu.PopupMenuItem(label);
-                    ctrlItem.connect('activate', () => this._runControllerAction('locate', c.Path));
+                    ctrlItem.connect('activate', () => {
+                        this._runControllerAction('locate', c.Path);
+                        if (g.secondary) {
+                            this._runControllerAction('locate', g.secondary.Path);
+                        }
+                    });
                     this._controllersSection.addMenuItem(ctrlItem);
 
-                    const nextShort = formatModeShort(nextCycleMode(c.OutputModeOverride));
-                    const cycleItem = new PopupMenu.PopupMenuItem(`   ↳ Cycle Mode → ${nextShort}`);
+                    const nextShort = formatModeShort(lang, nextCycleMode(c.OutputModeOverride));
+                    const cycleItem = new PopupMenu.PopupMenuItem(`   ↳ ${t(lang, 'cycle_mode')} → ${nextShort}`);
                     cycleItem.label?.add_style_class_name('betterjoy-qs-subitem');
                     cycleItem.connect('activate', () => this._cycleControllerMode(c));
                     this._controllersSection.addMenuItem(cycleItem);
 
                     if (c.IsJoycon) {
                         const joinItem = new PopupMenu.PopupMenuItem(
-                            `   ↳ ${c.IsJoined ? 'Split Joy-Con Pair' : 'Join Joy-Con Pair'}`,
+                            `   ↳ ${t(lang, g.secondary || c.IsJoined ? 'split_pair' : 'join_pair')}`,
                         );
                         joinItem.label?.add_style_class_name('betterjoy-qs-subitem');
                         joinItem.connect('activate', () => this._runControllerAction('join', c.Path));

@@ -21,6 +21,8 @@ using BetterJoy.Linux.Setup;
 using BetterJoy.Linux.Switch2.Ble;
 using BetterJoy.Linux.Uhid;
 using BetterJoy.Linux.UInput;
+using BetterJoy.Localization;
+using BetterJoy.Platform;
 
 namespace BetterJoy.App;
 
@@ -39,17 +41,95 @@ public sealed partial class MainWindow : Window, IBetterJoyDesktopWindow
     private bool _loadingConfig;
     private bool _buildingCards;
     private string _lastCardsSignature = string.Empty;
+    private string _configuredGyroTarget = "all";
+    private string _configuredCloseBehavior = "ask";
+    private string _lastGyroTargetSig = string.Empty;
     private bool _shuttingDown;
+    private bool _closeDialogOpen;
+    private bool _pairing;
+    private readonly HashSet<string> _expandedKeys = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Action _langChangedHandler;
+
+    public bool ForceQuit { get; set; }
 
     public MainWindow()
     {
         InitializeComponent();
 
+        foreach (var lang in L.SupportedLanguages)
+        {
+            CmbLanguage.Items.Add(new ComboBoxItem { Content = lang.NativeName, Tag = lang.Code });
+        }
+        SelectComboByTag(CmbLanguage, L.ConfiguredLanguage);
+        SelectComboByTag(CmbCloseBehavior, _configuredCloseBehavior);
+        ApplyTranslations();
+
+        _langChangedHandler = () => Dispatcher.UIThread.Post(ApplyTranslations);
+        L.LanguageChanged += _langChangedHandler;
+
         _refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.2) };
         _refreshTimer.Tick += async (_, _) => await RefreshStatusAsync();
 
         Opened += async (_, _) => await InitializeBackendAsync();
-        Closed += (_, _) => ShutdownEngineSync();
+        Closing += HandleWindowClosing;
+        Closed += (_, _) =>
+        {
+            L.LanguageChanged -= _langChangedHandler;
+            if (ForceQuit) ShutdownEngineSync();
+        };
+    }
+
+    private async void HandleWindowClosing(object? sender, WindowClosingEventArgs e)
+    {
+        if (ForceQuit || _shuttingDown) return;
+
+        var behavior = (_configuredCloseBehavior ?? "ask").Trim().ToLowerInvariant();
+        if (behavior == "tray")
+        {
+            e.Cancel = true;
+            Hide();
+            return;
+        }
+        if (behavior == "quit")
+        {
+            ForceQuit = true;
+            ShutdownEngineSync();
+            return;
+        }
+
+        e.Cancel = true;
+        if (_closeDialogOpen) return;
+        _closeDialogOpen = true;
+        try
+        {
+            var res = await AvaloniaCloseDialog.ShowAsync(this, isDark: true);
+            if (res.Action == CloseDialogAction.MinimizeToTray)
+            {
+                if (res.Remember)
+                {
+                    _configuredCloseBehavior = "tray";
+                    SelectComboByTag(CmbCloseBehavior, "tray");
+                    await SetConfigAsync("CloseBehavior", "tray");
+                }
+                Hide();
+            }
+            else if (res.Action == CloseDialogAction.Quit)
+            {
+                if (res.Remember)
+                {
+                    _configuredCloseBehavior = "quit";
+                    SelectComboByTag(CmbCloseBehavior, "quit");
+                    await SetConfigAsync("CloseBehavior", "quit");
+                }
+                ForceQuit = true;
+                ShutdownEngineSync();
+                Close();
+            }
+        }
+        finally
+        {
+            _closeDialogOpen = false;
+        }
     }
 
     private async Task InitializeBackendAsync()
@@ -157,17 +237,17 @@ public sealed partial class MainWindow : Window, IBetterJoyDesktopWindow
         BtStatusText.Text = status.BluetoothAdapterAvailable
             ? $"Bluetooth: {status.BluetoothAdapterMac}"
             : "Bluetooth: no adapter (USB-C active)";
-        ControllerCountText.Text = status.Controllers.Count == 1
-            ? "1 connected"
-            : $"{status.Controllers.Count} connected";
+        var groups = ControllerDisplayGroup.Group(status.Controllers);
+        ControllerCountText.Text = ControllerDisplayItem.FormatPlayerCount(groups.Count, status.Controllers.Count);
 
         SystemRulesBanner.IsVisible = !status.SystemRulesUpToDate;
         SystemRulesBannerText.Text = status.SystemRulesSummary ?? string.Empty;
 
-        EmptyStatePanel.IsVisible = status.Controllers.Count == 0;
+        EmptyStatePanel.IsVisible = groups.Count == 0;
+        RefreshGyroTargetOptions(status.Controllers);
 
         var sig = string.Join("|", status.Controllers.Select(c =>
-            $"{c.Path}:{c.PadId}:{c.Name}:{c.Transport}:{c.Battery}:{c.Charging}:{c.IsJoined}:{c.HeadsetConnected}:{c.EffectiveOutputMode}:{c.OutputModeOverride ?? ""}"));
+            $"{c.Path}:{c.PlayerNumber}:{c.PadId}:{c.Name}:{c.Transport}:{c.Battery}:{c.BatteryPercent}:{c.Charging}:{c.IsJoined}:{c.JoinedWith ?? ""}:{c.HeadsetConnected}:{c.EffectiveOutputMode}:{c.OutputModeOverride ?? ""}:{c.BodyColorHex}:{c.AccentColorHex}"));
         if (sig == _lastCardsSignature)
         {
             return;
@@ -178,9 +258,9 @@ public sealed partial class MainWindow : Window, IBetterJoyDesktopWindow
         try
         {
             ControllersPanel.Children.Clear();
-            foreach (var c in status.Controllers)
+            foreach (var item in groups)
             {
-                ControllersPanel.Children.Add(BuildControllerCard(c));
+                ControllersPanel.Children.Add(BuildControllerCard(item));
             }
         }
         finally
@@ -189,28 +269,58 @@ public sealed partial class MainWindow : Window, IBetterJoyDesktopWindow
         }
     }
 
-    private Control BuildControllerCard(ControllerSnapshot c)
+    private void RefreshGyroTargetOptions(IReadOnlyList<ControllerSnapshot> controllers)
     {
-        var icon = LoadControllerIcon(c);
+        var sig = $"{_configuredGyroTarget}|" + string.Join(",", controllers.Select(c => $"{c.SerialOrMac}:{c.PlayerNumber}:{c.Name}"));
+        if (sig == _lastGyroTargetSig) return;
+        _lastGyroTargetSig = sig;
+
+        var prev = _loadingConfig;
+        _loadingConfig = true;
+        try
+        {
+            CmbGyroTarget.Items.Clear();
+            CmbGyroTarget.Items.Add(new ComboBoxItem { Content = L.T("set_gyro_all"), Tag = "all" });
+            var sel = 0;
+            foreach (var c in controllers.OrderBy(x => x.PlayerNumber).ThenBy(x => x.PadId))
+            {
+                CmbGyroTarget.Items.Add(new ComboBoxItem { Content = $"P{c.PlayerNumber} · {c.Name} ({c.SerialOrMac})", Tag = c.SerialOrMac });
+                if (string.Equals(c.SerialOrMac, _configuredGyroTarget, StringComparison.OrdinalIgnoreCase))
+                {
+                    sel = CmbGyroTarget.Items.Count - 1;
+                }
+            }
+            CmbGyroTarget.SelectedIndex = sel;
+        }
+        finally
+        {
+            _loadingConfig = prev;
+        }
+    }
+
+    private Control BuildControllerCard(ControllerDisplayItem item)
+    {
+        var c = item.Primary;
+        var icon = LoadControllerIcon(item);
         var card = new Border
         {
-            Width = 268,
+            Width = item.IsPair ? 304 : 268,
             Margin = new Thickness(0, 0, 12, 12),
             CornerRadius = new CornerRadius(12),
             Padding = new Thickness(14),
             Background = new SolidColorBrush(Color.Parse("#222834")),
-            BorderBrush = new SolidColorBrush(Color.Parse(c.IsJoined ? "#3B82F6" : "#313A4C")),
+            BorderBrush = new SolidColorBrush(Color.Parse(item.IsPair ? "#3B82F6" : "#313A4C")),
             BorderThickness = new Thickness(1)
         };
 
         var root = new StackPanel { Spacing = 10 };
-        var top = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+        var top = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
         if (icon != null)
         {
             top.Children.Add(new Image
             {
                 Source = icon,
-                Width = 48,
+                Width = item.IsPair ? 56 : 48,
                 Height = 48,
                 Margin = new Thickness(0, 0, 12, 0),
                 VerticalAlignment = VerticalAlignment.Center
@@ -221,7 +331,7 @@ public sealed partial class MainWindow : Window, IBetterJoyDesktopWindow
         Grid.SetColumn(meta, 1);
         meta.Children.Add(new TextBlock
         {
-            Text = $"P{c.PadId + 1} · {c.Name}",
+            Text = $"P{item.PlayerNumber} · {item.Title}",
             FontWeight = FontWeight.SemiBold,
             FontSize = 13.5,
             Foreground = new SolidColorBrush(Color.Parse("#F1F5F9")),
@@ -230,26 +340,41 @@ public sealed partial class MainWindow : Window, IBetterJoyDesktopWindow
 
         var badges = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         badges.Children.Add(MakeChip(c.Transport, "#2F3B52", "#93C5FD"));
-        badges.Children.Add(MakeChip(c.Charging ? $"{c.Battery} ⚡" : c.Battery, "#26332D", "#86EFAC"));
+        badges.Children.Add(MakeChip(item.BatterySummary, "#26332D", "#86EFAC"));
         badges.Children.Add(MakeChip(FormatModeChip(c.EffectiveOutputMode, c.OutputModeOverride != null), "#352C4F", "#C4B5FD"));
-        if (c.IsJoined) badges.Children.Add(MakeChip("Joined", "#26304A", "#93C5FD"));
-        if (c.HeadsetConnected) badges.Children.Add(MakeChip("3.5mm", "#3C2D47", "#D8B4FE"));
+        if (c.HeadsetConnected || (item.Secondary?.HeadsetConnected ?? false)) badges.Children.Add(MakeChip("3.5mm", "#3C2D47", "#D8B4FE"));
         meta.Children.Add(badges);
 
         meta.Children.Add(new TextBlock
         {
-            Text = c.SerialOrMac,
+            Text = item.IsPair ? $"L: {c.SerialOrMac} · R: {item.Secondary!.SerialOrMac}" : c.SerialOrMac,
             FontSize = 10.5,
-            Foreground = new SolidColorBrush(Color.Parse("#7F8EA6"))
+            Foreground = new SolidColorBrush(Color.Parse("#7F8EA6")),
+            TextTrimming = TextTrimming.CharacterEllipsis
         });
 
         top.Children.Add(meta);
+
+        var isExpanded = _expandedKeys.Contains(c.Path);
+        var detailsPanel = new StackPanel { Spacing = 8, IsVisible = isExpanded };
+        var toggleBtn = new Button { Content = isExpanded ? "▾" : "▸", Classes = { "ghost" }, FontSize = 11, Padding = new Thickness(7, 4), VerticalAlignment = VerticalAlignment.Top };
+        Grid.SetColumn(toggleBtn, 2);
+        var expandKey = c.Path;
+        toggleBtn.Click += (_, _) =>
+        {
+            var nowExpanded = !detailsPanel.IsVisible;
+            detailsPanel.IsVisible = nowExpanded;
+            toggleBtn.Content = nowExpanded ? "▾" : "▸";
+            if (nowExpanded) _expandedKeys.Add(expandKey);
+            else _expandedKeys.Remove(expandKey);
+        };
+        top.Children.Add(toggleBtn);
         root.Children.Add(top);
 
         var modeRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
         modeRow.Children.Add(new TextBlock
         {
-            Text = c.IsJoined ? "Pair Mode:" : "Output:",
+            Text = (item.IsPair ? L.T("label_pair_mode") : L.T("label_output_mode")) + ":",
             FontSize = 11,
             Foreground = new SolidColorBrush(Color.Parse("#94A3B8")),
             VerticalAlignment = VerticalAlignment.Center,
@@ -262,26 +387,26 @@ public sealed partial class MainWindow : Window, IBetterJoyDesktopWindow
             FontSize = 11,
             Padding = new Thickness(8, 3)
         };
-        if (c.IsJoined)
+        if (item.IsPair)
         {
-            ToolTip.SetTip(modeCombo, "Joined Joy-Con halves share one unified virtual controller output mode.");
+            ToolTip.SetTip(modeCombo, L.T("label_pair_mode_sub"));
         }
         Grid.SetColumn(modeCombo, 1);
 
-        (string Label, string Tag)[] modeItems =
+        (string Key, string Tag)[] modeItems =
         [
-            ("Default (Global)", "default"),
-            ("Xbox 360", "xbox360"),
-            ("Switch Pro (Native)", "switchpro"),
-            ("DualSense (PS5)", "dualsense"),
-            ("DualShock 4 (PS4)", "ds4"),
-            ("None (DSU Only)", "none")
+            ("mode_default_global", "default"),
+            ("mode_xbox360", "xbox360"),
+            ("mode_switchpro", "switchpro"),
+            ("mode_dualsense", "dualsense"),
+            ("mode_ds4", "ds4"),
+            ("mode_none", "none")
         ];
         var selectedTag = string.IsNullOrWhiteSpace(c.OutputModeOverride) ? "default" : c.OutputModeOverride.ToLowerInvariant();
         var selIdx = 0;
         for (var i = 0; i < modeItems.Length; i++)
         {
-            modeCombo.Items.Add(new ComboBoxItem { Content = modeItems[i].Label, Tag = modeItems[i].Tag });
+            modeCombo.Items.Add(new ComboBoxItem { Content = L.T(modeItems[i].Key), Tag = modeItems[i].Tag });
             if (string.Equals(modeItems[i].Tag, selectedTag, StringComparison.OrdinalIgnoreCase))
             {
                 selIdx = i;
@@ -290,46 +415,48 @@ public sealed partial class MainWindow : Window, IBetterJoyDesktopWindow
         modeCombo.SelectedIndex = selIdx;
         modeCombo.SelectionChanged += async (_, _) =>
         {
-            if (_buildingCards || modeCombo.SelectedItem is not ComboBoxItem item || item.Tag is not string tag)
+            if (_buildingCards || modeCombo.SelectedItem is not ComboBoxItem item2 || item2.Tag is not string tag)
             {
                 return;
             }
             await SetControllerModeAsync(c.Path, tag);
         };
         modeRow.Children.Add(modeCombo);
-        root.Children.Add(modeRow);
+        detailsPanel.Children.Add(modeRow);
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        var locateBtn = new Button { Content = "Locate", Classes = { "ghost" }, FontSize = 11, Padding = new Thickness(9, 5) };
-        locateBtn.Click += async (_, _) => await RunActionAsync("locate", c.Path);
+        var locateBtn = new Button { Content = L.T("btn_locate"), Classes = { "ghost" }, FontSize = 11, Padding = new Thickness(9, 5) };
+        locateBtn.Click += async (_, _) =>
+        {
+            await RunActionAsync("locate", c.Path);
+            if (item.Secondary != null) await RunActionAsync("locate", item.Secondary.Path);
+        };
         actions.Children.Add(locateBtn);
 
         if (c.IsJoycon)
         {
-            var joinBtn = new Button { Content = c.IsJoined ? "Split" : "Join", Classes = { "ghost" }, FontSize = 11, Padding = new Thickness(9, 5) };
+            var joinBtn = new Button { Content = item.IsPair || c.IsJoined ? L.T("btn_split") : L.T("btn_join"), Classes = { "ghost" }, FontSize = 11, Padding = new Thickness(9, 5) };
             joinBtn.Click += async (_, _) => await RunActionAsync("join", c.Path);
             actions.Children.Add(joinBtn);
         }
 
-        var dcBtn = new Button { Content = "Disconnect", Classes = { "ghost" }, FontSize = 11, Padding = new Thickness(9, 5) };
-        dcBtn.Click += async (_, _) => await RunActionAsync("disconnect", c.Path);
+        var dcBtn = new Button { Content = L.T("btn_disconnect"), Classes = { "ghost" }, FontSize = 11, Padding = new Thickness(9, 5) };
+        dcBtn.Click += async (_, _) =>
+        {
+            await RunActionAsync("disconnect", c.Path);
+            if (item.Secondary != null) await RunActionAsync("disconnect", item.Secondary.Path);
+        };
         actions.Children.Add(dcBtn);
 
-        root.Children.Add(actions);
+        detailsPanel.Children.Add(actions);
+        root.Children.Add(detailsPanel);
         card.Child = root;
         return card;
     }
 
     private static string FormatModeChip(string mode, bool isOverride)
     {
-        var label = mode.ToLowerInvariant() switch
-        {
-            "switchpro" => "Switch Pro",
-            "dualsense" => "DualSense",
-            "ds4" => "DS4",
-            "none" => "DSU Only",
-            _ => "X360"
-        };
+        var label = L.ModeShortLabel(mode);
         return isOverride ? $"{label}*" : label;
     }
 
@@ -347,30 +474,36 @@ public sealed partial class MainWindow : Window, IBetterJoyDesktopWindow
         }
     };
 
-    private Bitmap? LoadControllerIcon(ControllerSnapshot c)
+    private Bitmap? LoadControllerIcon(ControllerDisplayItem item)
     {
-        var stem = c.Type switch
-        {
-            "Pro" or "Pro2" or "GameCubeNSO" => "pro",
-            "JoyconLeft" or "Joycon2Left" => "jc_left",
-            "JoyconRight" or "Joycon2Right" => "jc_right",
-            "SNES" => "snes",
-            "NES" => "nes",
-            "N64" => "n64",
-            "FamicomI" => "famicom_i",
-            "FamicomII" => "famicom_ii",
-            _ => "pro"
-        };
-        if (c.Charging) stem += "_charging";
+        var l = item.Primary;
+        var r = item.Secondary;
+        var key = r != null
+            ? $"pair:{l.Type}:{l.BodyColorHex}:{l.ButtonColorHex}:{l.AccentColorHex}:{l.Charging}|{r.Type}:{r.BodyColorHex}:{r.ButtonColorHex}:{r.AccentColorHex}:{r.Charging}"
+            : $"single:{l.Type}:{l.BodyColorHex}:{l.ButtonColorHex}:{l.AccentColorHex}:{l.Charging}";
 
-        if (_iconCache.TryGetValue(stem, out var cached)) return cached;
+        if (_iconCache.TryGetValue(key, out var cached)) return cached;
 
         try
         {
-            using var s = AssetLoader.Open(new Uri($"avares://betterjoy-gui/Assets/Icons/{stem}.png"));
-            var bmp = new Bitmap(s);
-            _iconCache[stem] = bmp;
-            return bmp;
+            var width = r != null ? 56 : 48;
+            const int height = 48;
+            var rgba = r != null
+                ? ControllerIconRenderer.RenderJoinedPairRgba(
+                    l.Type, l.BodyColorHex, l.ButtonColorHex, l.AccentColorHex, l.Charging,
+                    r.Type, r.BodyColorHex, r.ButtonColorHex, r.AccentColorHex, r.Charging,
+                    width, height)
+                : ControllerIconRenderer.RenderSingleRgba(
+                    l.Type, l.BodyColorHex, l.ButtonColorHex, l.AccentColorHex, l.Charging,
+                    width, height);
+            var bgra = ControllerIconRenderer.ConvertRgbaToBgra(rgba);
+            var wb = new WriteableBitmap(new PixelSize(width, height), new Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Unpremul);
+            using (var fb = wb.Lock())
+            {
+                Marshal.Copy(bgra, 0, fb.Address, bgra.Length);
+            }
+            _iconCache[key] = wb;
+            return wb;
         }
         catch
         {
@@ -380,8 +513,9 @@ public sealed partial class MainWindow : Window, IBetterJoyDesktopWindow
 
     public async Task TriggerPairAsync()
     {
+        _pairing = true;
         PairButton.IsEnabled = false;
-        PairButton.Content = "Scanning (hold SYNC)...";
+        PairButton.Content = L.T("btn_pair_scanning");
         AppendLog("Starting Switch 2 BLE pairing scan (15s)...");
         try
         {
@@ -402,8 +536,8 @@ public sealed partial class MainWindow : Window, IBetterJoyDesktopWindow
             }
 
             AppendLog(string.IsNullOrEmpty(result)
-                ? "No Switch 2 controller paired within 15 seconds."
-                : $"Paired: {result}");
+                ? L.T("toast_no_pair")
+                : L.F("toast_paired", result));
         }
         catch (Exception e)
         {
@@ -411,8 +545,9 @@ public sealed partial class MainWindow : Window, IBetterJoyDesktopWindow
         }
         finally
         {
+            _pairing = false;
             PairButton.IsEnabled = true;
-            PairButton.Content = "Pair Switch 2 (BLE)";
+            PairButton.Content = L.T("btn_pair");
             await RefreshStatusAsync();
         }
     }
@@ -554,23 +689,107 @@ public sealed partial class MainWindow : Window, IBetterJoyDesktopWindow
             ChkSwapAB.IsChecked = IsTrue("SwapAB");
             ChkSwapXY.IsChecked = IsTrue("SwapXY");
             ChkPro2Audio.IsChecked = IsTrue("EnablePro2Audio");
+            ChkPro2Mirror.IsChecked = !cfg.TryGetValue("Pro2AudioMirror", out var pm) || !string.Equals(pm, "false", StringComparison.OrdinalIgnoreCase);
             ChkPro2Mic.IsChecked = IsTrue("EnablePro2UsbMic");
             ChkAutoMic.IsChecked = IsTrue("AutoSwitchPro2UsbMic");
+            _configuredGyroTarget = cfg.TryGetValue("GyroTarget", out var gt) && !string.IsNullOrWhiteSpace(gt) ? gt : "all";
+            _lastGyroTargetSig = string.Empty;
+
+            var langCode = cfg.TryGetValue("Language", out var lc) && !string.IsNullOrWhiteSpace(lc) ? lc : "auto";
+            L.SetLanguage(langCode);
+            SelectComboByTag(CmbLanguage, langCode);
+
+            _configuredCloseBehavior = cfg.TryGetValue("CloseBehavior", out var cbVal) && !string.IsNullOrWhiteSpace(cbVal) ? cbVal : "ask";
+            SelectComboByTag(CmbCloseBehavior, _configuredCloseBehavior);
 
             var gyro = cfg.TryGetValue("GyroToJoyOrMouse", out var gv) ? gv : "none";
-            for (var i = 0; i < CmbGyroMode.Items.Count; i++)
-            {
-                if (CmbGyroMode.Items[i] is ComboBoxItem item && string.Equals(item.Content?.ToString(), gyro, StringComparison.OrdinalIgnoreCase))
-                {
-                    CmbGyroMode.SelectedIndex = i;
-                    break;
-                }
-            }
+            SelectComboByTag(CmbGyroMode, gyro);
         }
         finally
         {
             _loadingConfig = false;
         }
+    }
+
+    private void ApplyTranslations()
+    {
+        if (_shuttingDown) return;
+        var prev = _loadingConfig;
+        _loadingConfig = true;
+        try
+        {
+            OutputLabel.Text = L.T("label_default_output") + ":";
+            var selOut = (CmbGlobalOutputMode.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "xbox360";
+            CmbGlobalOutputMode.Items.Clear();
+            CmbGlobalOutputMode.Items.Add(new ComboBoxItem { Content = L.T("mode_xbox360_default"), Tag = "xbox360" });
+            CmbGlobalOutputMode.Items.Add(new ComboBoxItem { Content = L.T("mode_switchpro"), Tag = "switchpro" });
+            CmbGlobalOutputMode.Items.Add(new ComboBoxItem { Content = L.T("mode_dualsense"), Tag = "dualsense" });
+            CmbGlobalOutputMode.Items.Add(new ComboBoxItem { Content = L.T("mode_ds4"), Tag = "ds4" });
+            CmbGlobalOutputMode.Items.Add(new ComboBoxItem { Content = L.T("mode_none"), Tag = "none" });
+            SelectComboByTag(CmbGlobalOutputMode, selOut);
+
+            PairButton.Content = _pairing ? L.T("btn_pair_scanning") : L.T("btn_pair");
+            DoctorButton.Content = L.T("btn_doctor");
+            SettingsToggle.Content = L.T("tab_settings");
+            RulesBannerTitle.Text = L.T("rules_banner_title");
+            UpdateRulesButton.Content = L.T("btn_update_rules");
+            ConnectedTitleText.Text = L.T("label_connected");
+            EmptyTitleText.Text = L.T("empty_title");
+            EmptyDescText.Text = L.T("empty_desc");
+            SettingsTitleText.Text = L.T("tab_settings");
+            LanguageLabel.Text = L.T("set_language");
+            CloseBehaviorLabel.Text = L.T("set_close_behavior");
+            var selClose = (CmbCloseBehavior.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? _configuredCloseBehavior;
+            CmbCloseBehavior.Items.Clear();
+            CmbCloseBehavior.Items.Add(new ComboBoxItem { Content = L.T("close_opt_ask"), Tag = "ask" });
+            CmbCloseBehavior.Items.Add(new ComboBoxItem { Content = L.T("close_opt_tray"), Tag = "tray" });
+            CmbCloseBehavior.Items.Add(new ComboBoxItem { Content = L.T("close_opt_quit"), Tag = "quit" });
+            SelectComboByTag(CmbCloseBehavior, selClose);
+
+            ChkHide.Content = L.T("set_hide_phys");
+            ChkMotion.Content = L.T("set_motion");
+            ChkRumble.Content = L.T("set_rumble");
+            ChkSwapAB.Content = L.T("set_swap_ab");
+            ChkSwapXY.Content = L.T("set_swap_xy");
+            AudioSectionLabel.Text = L.T("set_group_audio");
+            ChkPro2Audio.Content = L.T("set_pro2_audio");
+            ChkPro2Mirror.Content = L.T("set_pro2_mirror");
+            ChkPro2Mic.Content = L.T("set_pro2_mic");
+            ChkAutoMic.Content = L.T("set_auto_mic");
+            GyroModeLabel.Text = L.T("set_gyro_mode");
+            var selGyro = (CmbGyroMode.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "none";
+            CmbGyroMode.Items.Clear();
+            CmbGyroMode.Items.Add(new ComboBoxItem { Content = L.T("gyro_none"), Tag = "none" });
+            CmbGyroMode.Items.Add(new ComboBoxItem { Content = L.T("gyro_mouse"), Tag = "mouse" });
+            CmbGyroMode.Items.Add(new ComboBoxItem { Content = L.T("gyro_joy_left"), Tag = "joy_left" });
+            CmbGyroMode.Items.Add(new ComboBoxItem { Content = L.T("gyro_joy_right"), Tag = "joy_right" });
+            SelectComboByTag(CmbGyroMode, selGyro);
+            GyroTargetLabel.Text = L.T("set_gyro_target");
+            LogsTitleText.Text = L.T("tab_logs");
+            CopyLogsButton.Content = L.T("btn_copy_logs");
+
+            _lastGyroTargetSig = string.Empty;
+            _lastCardsSignature = string.Empty;
+            if (_inProcessEngine != null) RenderStatus(_inProcessEngine.GetStatus());
+        }
+        finally
+        {
+            _loadingConfig = prev;
+        }
+    }
+
+    private async void OnLanguageChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingConfig || CmbLanguage.SelectedItem is not ComboBoxItem item || item.Tag is not string code) return;
+        L.SetLanguage(code);
+        await SetConfigAsync("Language", code);
+    }
+
+    private async void OnCloseBehaviorChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingConfig || CmbCloseBehavior.SelectedItem is not ComboBoxItem item || item.Tag is not string val) return;
+        _configuredCloseBehavior = val;
+        await SetConfigAsync("CloseBehavior", val);
     }
 
     private static void SelectComboByTag(ComboBox combo, string tag)
@@ -629,8 +848,15 @@ public sealed partial class MainWindow : Window, IBetterJoyDesktopWindow
 
     private async void OnGyroModeChanged(object? sender, SelectionChangedEventArgs e)
     {
-        if (_loadingConfig || CmbGyroMode.SelectedItem is not ComboBoxItem item || item.Content is not string mode) return;
+        if (_loadingConfig || CmbGyroMode.SelectedItem is not ComboBoxItem item || item.Tag is not string mode) return;
         await SetConfigAsync("GyroToJoyOrMouse", mode);
+    }
+
+    private async void OnGyroTargetChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingConfig || CmbGyroTarget.SelectedItem is not ComboBoxItem item || item.Tag is not string target) return;
+        _configuredGyroTarget = target;
+        await SetConfigAsync("GyroTarget", target);
     }
 
     private async Task SetConfigAsync(string key, string value)

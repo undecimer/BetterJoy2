@@ -18,7 +18,11 @@ public interface IControllerDevice
     ControllerConfig Config { get; }
     bool ActiveGyro { get; set; }
     BatteryLevel Battery { get; }
+    int BatteryPercent { get; }
     bool Charging { get; }
+    string BodyColorHex { get; }
+    string ButtonColorHex { get; }
+    string AccentColorHex { get; }
     bool IsThirdParty { get; }
     bool IsUSB { get; }
     IOutputControllerDualShock4 OutDs4 { get; }

@@ -91,6 +91,7 @@ public sealed class LinuxUinputInjector : IInputInjector, IDisposable
                 }
 
                 _fd = fd;
+                _logger?.Log("Virtual mouse/keyboard uinput device ready.", LogLevel.Info);
                 return true;
             }
             catch

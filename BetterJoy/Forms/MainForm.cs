@@ -3,6 +3,7 @@ using BetterJoy.Controller;
 using BetterJoy.Controller.Mapping;
 using BetterJoy.Exceptions;
 using BetterJoy.Hardware.SubCommand;
+using BetterJoy.Localization;
 using BetterJoy.Logging;
 using BetterJoy.Platform;
 using BetterJoy.Properties;
@@ -44,6 +45,7 @@ public partial class MainForm : Form, IControllerUiHost
 
     private bool _closing = false;
     private bool _close = false;
+    private bool _forceQuit = false;
 
     private readonly ILogger? _logger;
 
@@ -64,6 +66,7 @@ public partial class MainForm : Form, IControllerUiHost
 
         Config = new(_logger);
         Config.Update();
+        L.SetLanguage(Config.Language);
 
         if (!Config.AllowCalibration)
         {
@@ -103,7 +106,9 @@ public partial class MainForm : Form, IControllerUiHost
             key == "GyroToJoyOrMouse" ||
             key == "DoNotRejoinJoycons" ||
             key == "SticksShape" ||
-            key == "OutputMode")
+            key == "OutputMode" ||
+            key == "CloseBehavior" ||
+            key == "Language")
         {
             var comboBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
             var items = new List<string>();
@@ -130,6 +135,14 @@ public partial class MainForm : Form, IControllerUiHost
             else if (key == "OutputMode")
             {
                 items.AddRange(["xbox360", "switchpro", "dualsense", "ds4", "none"]);
+            }
+            else if (key == "CloseBehavior")
+            {
+                items.AddRange(["ask", "tray", "quit"]);
+            }
+            else if (key == "Language")
+            {
+                items.AddRange(L.SupportedLanguages.Select(l => l.Code));
             }
 
             int index = 0;
@@ -309,6 +322,49 @@ public partial class MainForm : Form, IControllerUiHost
             return;
         }
 
+        if (!_forceQuit)
+        {
+            var behavior = (Config.CloseBehavior ?? "ask").Trim().ToLowerInvariant();
+            if (behavior == "tray")
+            {
+                e.Cancel = true;
+                HideToTray();
+                return;
+            }
+            if (behavior == "ask")
+            {
+                e.Cancel = true;
+                using var dlg = new Form
+                {
+                    Text = L.T("close_title"),
+                    Width = 380,
+                    Height = 180,
+                    FormBorderStyle = FormBorderStyle.FixedDialog,
+                    StartPosition = FormStartPosition.CenterParent,
+                    MaximizeBox = false,
+                    MinimizeBox = false
+                };
+                var lbl = new Label { Text = L.T("close_body"), Left = 16, Top = 14, Width = 335, Height = 44 };
+                var chk = new CheckBox { Text = L.T("close_remember"), Left = 16, Top = 64, Width = 335 };
+                var choice = "cancel";
+                var btnTray = new Button { Text = L.T("close_btn_tray"), Left = 110, Top = 98, Width = 135 };
+                var btnQuit = new Button { Text = L.T("close_btn_quit"), Left = 252, Top = 98, Width = 95 };
+                btnTray.Click += (_, _) => { choice = "tray"; dlg.Close(); };
+                btnQuit.Click += (_, _) => { choice = "quit"; dlg.Close(); };
+                dlg.Controls.AddRange([lbl, chk, btnTray, btnQuit]);
+                dlg.ShowDialog(this);
+                if (choice == "tray")
+                {
+                    if (chk.Checked) SaveSingleAppSetting("CloseBehavior", "tray");
+                    HideToTray();
+                    return;
+                }
+                if (choice != "quit") return;
+                if (chk.Checked) SaveSingleAppSetting("CloseBehavior", "quit");
+                _forceQuit = true;
+            }
+        }
+
         e.Cancel = true;
 
         if (_closing)
@@ -327,6 +383,20 @@ public partial class MainForm : Form, IControllerUiHost
 
         _close = true;
         Close(); // we're done with the UI thread, close it for real now
+    }
+
+    private void SaveSingleAppSetting(string key, string val)
+    {
+        try
+        {
+            var cfg = ConfigurationManager.OpenExeConfiguration(ConfigurationUserLevel.None);
+            if (cfg.AppSettings.Settings[key] != null) cfg.AppSettings.Settings[key].Value = val;
+            else cfg.AppSettings.Settings.Add(key, val);
+            cfg.Save(ConfigurationSaveMode.Modified);
+            ConfigurationManager.RefreshSection(cfg.AppSettings.SectionInformation.Name);
+            Config.Update();
+        }
+        catch { }
     }
 
     private void OnPowerChange(object s, PowerModeChangedEventArgs e)
@@ -357,6 +427,7 @@ public partial class MainForm : Form, IControllerUiHost
 
     private void exitToolStripMenuItem_Click(object sender, EventArgs e)
     {
+        _forceQuit = true;
         Close();
     }
 

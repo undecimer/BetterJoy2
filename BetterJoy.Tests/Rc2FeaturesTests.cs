@@ -1,0 +1,204 @@
+using BetterJoy.App;
+using BetterJoy.Controller;
+using BetterJoy.Controller.Switch2;
+using BetterJoy.Hardware.SubCommand;
+using BetterJoy.Linux;
+using BetterJoy.Linux.Uhid;
+using BetterJoy.Localization;
+using BetterJoy.Platform;
+using Xunit;
+
+namespace BetterJoy.Tests;
+
+public sealed class Rc2FeaturesTests
+{
+    [Theory]
+    [InlineData(3260, true, BatteryLevel.Full)]
+    [InlineData(3160, true, BatteryLevel.Medium)]
+    [InlineData(3050, true, BatteryLevel.Low)]
+    [InlineData(2900, true, BatteryLevel.Critical)]
+    [InlineData(2750, true, BatteryLevel.Empty)]
+    [InlineData(4100, false, BatteryLevel.Full)]
+    [InlineData(3750, false, BatteryLevel.Medium)]
+    [InlineData(3600, false, BatteryLevel.Low)]
+    [InlineData(3450, false, BatteryLevel.Critical)]
+    [InlineData(3300, false, BatteryLevel.Empty)]
+    [InlineData(0, true, BatteryLevel.Unknown)]
+    [InlineData(500, false, BatteryLevel.Unknown)]
+    [InlineData(65535, false, BatteryLevel.Unknown)]
+    public void DecodeBatteryLevel_HandlesJoycon2AndStandardRanges(ushort mv, bool isJoycon, BatteryLevel expected)
+    {
+        Assert.Equal(expected, Ns2Protocol.DecodeBatteryLevel(mv, isJoycon));
+    }
+
+    [Fact]
+    public void IsChargingFromState_DetectsChargingAndUsb()
+    {
+        Assert.True(Ns2Protocol.IsChargingFromState(0x34, isUsb: false));
+        Assert.False(Ns2Protocol.IsChargingFromState(0x00, isUsb: false));
+        Assert.True(Ns2Protocol.IsChargingFromState(0x00, isUsb: true));
+    }
+
+    [Fact]
+    public void ParseControllerColors_ParsesValidSpiTriplets()
+    {
+        byte[] spi = [0x22, 0x33, 0x44, 0xAA, 0xBB, 0xCC, 0x3F, 0xA9, 0xF5, 0x11, 0x22, 0x33];
+        var (body, btn, accent) = Ns2Protocol.ParseControllerColors(spi, Joycon.ControllerType.Joycon2Left);
+        Assert.Equal("#223344", body);
+        Assert.Equal("#AABBCC", btn);
+        Assert.Equal("#3FA9F5", accent);
+    }
+
+    [Fact]
+    public void ParseControllerColors_IgnoresUnprogrammedAndFallsBack()
+    {
+        byte[] spi = [0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00];
+        var (body, btn, accent) = Ns2Protocol.ParseControllerColors(spi, Joycon.ControllerType.Joycon2Right);
+        var defaults = Ns2Protocol.GetDefaultColors(Joycon.ControllerType.Joycon2Right);
+        Assert.Equal(defaults.BodyHex, body);
+        Assert.Equal(defaults.ButtonHex, btn);
+        Assert.Equal(defaults.AccentHex, accent);
+    }
+
+    [Fact]
+    public void ControllerIconRenderer_RendersExpectedDimensionsAndColors()
+    {
+        var single = ControllerIconRenderer.RenderSingleRgba("Joycon2Left", "#2B2E33", "#1B1D21", "#3FA9F5", charging: true, 48, 48);
+        Assert.Equal(48 * 48 * 4, single.Length);
+        Assert.True(ContainsColorApprox(single, 0x3F, 0xA9, 0xF5, 25));
+
+        var pair = ControllerIconRenderer.RenderJoinedPairRgba(
+            "Joycon2Left", "#2B2E33", "#1B1D21", "#3FA9F5", false,
+            "Joycon2Right", "#2B2E33", "#1B1D21", "#FF5E5B", false,
+            56, 48);
+        Assert.Equal(56 * 48 * 4, pair.Length);
+        Assert.True(ContainsColorApprox(pair, 0x3F, 0xA9, 0xF5, 25));
+        Assert.True(ContainsColorApprox(pair, 0xFF, 0x5E, 0x5B, 25));
+    }
+
+    [Fact]
+    public void ControllerDisplayGroup_CollapsesJoinedPairIntoOnePlayer()
+    {
+        L.SetLanguage("en");
+        var pro2 = new ControllerSnapshot(
+            PadId: 0, Path: "ble://pro2", SerialOrMac: "aa", Name: "Pro Controller 2",
+            Type: "Pro2", Transport: "BLE", Battery: "Medium", Charging: false,
+            IsJoined: false, IsJoycon: false, IsLeft: false, IsPro2: true,
+            HeadsetConnected: false, JoinedWith: null, State: "MotionDataOk",
+            PlayerNumber: 1);
+
+        var jcL = new ControllerSnapshot(
+            PadId: 1, Path: "ble://jcl", SerialOrMac: "bb", Name: "Left Joy-Con 2",
+            Type: "Joycon2Left", Transport: "BLE", Battery: "Full", Charging: false,
+            IsJoined: true, IsJoycon: true, IsLeft: true, IsPro2: false,
+            HeadsetConnected: false, JoinedWith: "ble://jcr", State: "MotionDataOk",
+            PlayerNumber: 2);
+
+        var jcR = new ControllerSnapshot(
+            PadId: 2, Path: "ble://jcr", SerialOrMac: "cc", Name: "Right Joy-Con 2",
+            Type: "Joycon2Right", Transport: "BLE", Battery: "Medium", Charging: false,
+            IsJoined: true, IsJoycon: true, IsLeft: false, IsPro2: false,
+            HeadsetConnected: false, JoinedWith: "ble://jcl", State: "MotionDataOk",
+            PlayerNumber: 2);
+
+        var third = new ControllerSnapshot(
+            PadId: 3, Path: "ble://gc", SerialOrMac: "dd", Name: "NSO GameCube Controller",
+            Type: "GameCubeNSO", Transport: "BLE", Battery: "Full", Charging: false,
+            IsJoined: false, IsJoycon: false, IsLeft: false, IsPro2: false,
+            HeadsetConnected: false, JoinedWith: null, State: "MotionDataOk",
+            PlayerNumber: 3);
+
+        var grouped = ControllerDisplayGroup.Group([jcR, third, pro2, jcL]);
+        Assert.Equal(3, grouped.Count);
+        Assert.Equal(1, grouped[0].PlayerNumber);
+        Assert.False(grouped[0].IsPair);
+        Assert.Equal(2, grouped[1].PlayerNumber);
+        Assert.True(grouped[1].IsPair);
+        Assert.Equal("Joy-Con 2 Pair", grouped[1].Title);
+        Assert.Equal(jcL.Path, grouped[1].Primary.Path);
+        Assert.Equal(jcR.Path, grouped[1].Secondary!.Path);
+        Assert.Equal(3, grouped[2].PlayerNumber);
+    }
+
+    [Theory]
+    [InlineData(3260, true, 100)]
+    [InlineData(2800, true, 0)]
+    [InlineData(3030, true, 50)]
+    [InlineData(4150, false, 100)]
+    [InlineData(3350, false, 0)]
+    [InlineData(0, true, -1)]
+    [InlineData(500, false, -1)]
+    public void DecodeBatteryPercent_MapsExpectedPercentages(ushort mv, bool isJoycon, int expected)
+    {
+        var actual = Ns2Protocol.DecodeBatteryPercent(mv, isJoycon);
+        if (expected < 0) Assert.True(actual < 0);
+        else Assert.InRange(actual, expected - 2, expected + 2);
+    }
+
+    [Fact]
+    public void Localization_All12LocalesHaveFullKeyParityAndNonEmptyValues()
+    {
+        var english = L.GetLocaleDictionary("en");
+        Assert.True(english.Count >= 120);
+        Assert.Equal(12, L.LocaleCodes.Count);
+
+        foreach (var code in L.LocaleCodes)
+        {
+            var dict = L.GetLocaleDictionary(code);
+            Assert.Equal(english.Count, dict.Count);
+            foreach (var key in english.Keys)
+            {
+                Assert.True(dict.ContainsKey(key), $"Locale '{code}' missing key '{key}'");
+                Assert.False(string.IsNullOrWhiteSpace(dict[key]), $"Locale '{code}' has blank value for '{key}'");
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("es_ES.UTF-8", "es")]
+    [InlineData("fr-FR", "fr")]
+    [InlineData("de_DE.UTF-8@euro", "de")]
+    [InlineData("ja_JP.UTF-8", "ja")]
+    [InlineData("zh_CN.UTF-8", "zh")]
+    [InlineData("ru_RU.UTF-8", "ru")]
+    [InlineData("pt_BR.UTF-8", "pt")]
+    [InlineData("gl_ES.UTF-8", "gl")]
+    [InlineData("ca_ES.UTF-8", "ca")]
+    [InlineData("eu_ES.UTF-8", "eu")]
+    [InlineData("ast_ES.UTF-8", "ast")]
+    [InlineData("en_US.UTF-8", "en")]
+    [InlineData("zz_ZZ", "en")]
+    public void Localization_ResolveLanguage_HandlesAllSupportedCodes(string raw, string expected)
+    {
+        Assert.Equal(expected, L.ResolveLanguage(raw));
+    }
+
+    [Fact]
+    public void LinuxUhidBatteryDevice_BuildsClampedReportAndValidDescriptor()
+    {
+        Assert.Equal([0x01, 82, 0x02], LinuxUhidBatteryDevice.BuildBatteryReport(82, charging: false));
+        Assert.Equal([0x01, 100, 0x01], LinuxUhidBatteryDevice.BuildBatteryReport(150, charging: true));
+        Assert.Equal([0x01, 0, 0x02], LinuxUhidBatteryDevice.BuildBatteryReport(-10, charging: false));
+        Assert.True(LinuxUhidBatteryDevice.BatteryReportDescriptor.Length > 20);
+        // Starts with Consumer Control collection (0x05, 0x0C, 0x09, 0x01)
+        Assert.Equal(0x05, LinuxUhidBatteryDevice.BatteryReportDescriptor[0]);
+        Assert.Equal(0x0C, LinuxUhidBatteryDevice.BatteryReportDescriptor[1]);
+        // Ends with End Collection (0xC0)
+        Assert.Equal(0xC0, LinuxUhidBatteryDevice.BatteryReportDescriptor[^1]);
+    }
+
+    private static bool ContainsColorApprox(byte[] rgba, byte r, byte g, byte b, int tol)
+    {
+        for (var i = 0; i + 3 < rgba.Length; i += 4)
+        {
+            if (rgba[i + 3] < 200) continue;
+            if (System.Math.Abs(rgba[i] - r) <= tol &&
+                System.Math.Abs(rgba[i + 1] - g) <= tol &&
+                System.Math.Abs(rgba[i + 2] - b) <= tol)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+}

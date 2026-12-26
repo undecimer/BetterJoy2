@@ -452,7 +452,7 @@ internal sealed class Switch2AudioStreamer : ISwitch2AudioBridge
                     lastHeadsetConnected = headsetConnected;
 
                     using var enumerator = new MMDeviceEnumerator();
-                    UpdateUsbRenderOutput(enumerator, renderState, opts.OutputEnabled, headsetConnected);
+                    UpdateUsbRenderOutput(enumerator, renderState, opts.OutputEnabled, opts.MirrorSystemAudio, headsetConnected);
                     UpdateUsbCaptureMic(enumerator, micState, opts.UsbMicEnabled, opts.AutoSwitchUsbMic, headsetConnected);
                 }
                 catch (OperationCanceledException)
@@ -492,6 +492,7 @@ internal sealed class Switch2AudioStreamer : ISwitch2AudioBridge
         MMDeviceEnumerator enumerator,
         UsbRenderState state,
         bool enabled,
+        bool mirrorSystemAudio,
         bool headsetConnected)
     {
         if (!enabled || !headsetConnected)
@@ -518,6 +519,13 @@ internal sealed class Switch2AudioStreamer : ISwitch2AudioBridge
 
         state.WaitingLogged = false;
         EnsureRenderEndpointUnmuted(pro2Endpoint);
+
+        if (!mirrorSystemAudio)
+        {
+            StopUsbBridge(state);
+            state.ReportedNativeDefault = false;
+            return;
+        }
 
         if (!enumerator.HasDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia))
         {

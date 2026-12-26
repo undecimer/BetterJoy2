@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using BetterJoy.Hardware.Data;
+using BetterJoy.Hardware.SubCommand;
 
 namespace BetterJoy.Controller.Switch2;
 
@@ -53,7 +54,9 @@ public static class Ns2Protocol
     public static readonly byte[] BleAudioSetupOne = [0x00, 0x18, 0x91, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x07];
     public static readonly byte[] BleAudioSetupTwo = [0x00, 0x17, 0x91, 0x01, 0x02, 0x00, 0x07, 0x00, 0x00, 0x80, 0xBB, 0x00, 0x00, 0x02, 0xF0, 0x00];
 
-    // SPI/flash memory addresses for factory stick calibration (read via command 02:04)
+    // SPI/flash memory addresses for factory stick calibration & colors (read via command 02:04)
+    public const uint AddrControllerColors = 0x013019;
+    public const int ControllerColorsLen = 12; // body RGB [0..2], button RGB [3..5], accent RGB [6..8], grip RGB [9..11]
     public const uint AddrStick1FactoryCal = 0x0130A8;
     public const uint AddrStick2FactoryCal = 0x0130E8;
     public const uint AddrStick1UserCal = 0x1FC042;
@@ -464,6 +467,7 @@ public static class Ns2Protocol
         public short GyroY;
         public short GyroZ;
         public ushort BatteryMillivolts;
+        public byte ChargeState;
         public ushort MouseX;
         public ushort MouseY;
         public ushort MouseRoughness;
@@ -566,6 +570,7 @@ public static class Ns2Protocol
         input.MouseRoughness = BitConverter.ToUInt16(report.Slice(20, 2));
         input.MouseDistance = BitConverter.ToUInt16(report.Slice(22, 2));
         input.BatteryMillivolts = BitConverter.ToUInt16(report.Slice(31, 2));
+        input.ChargeState = report.Length > 33 ? report[33] : (byte)0;
         input.AccelX = BitConverter.ToInt16(report.Slice(48, 2));
         input.AccelY = BitConverter.ToInt16(report.Slice(50, 2));
         input.AccelZ = BitConverter.ToInt16(report.Slice(52, 2));
@@ -724,6 +729,112 @@ public static class Ns2Protocol
         SanitizeSticks(ref input);
 
         return true;
+    }
+
+    public static BatteryLevel DecodeBatteryLevel(ushort millivolts, bool isJoycon)
+    {
+        if (millivolts is < 2000 or > 4600)
+        {
+            return BatteryLevel.Unknown;
+        }
+
+        // Joy-Con 2 reports ADC millivolts in the ~2800..3260 mV range over BLE.
+        if (isJoycon && millivolts <= 3450)
+        {
+            if (millivolts >= 3220) return BatteryLevel.Full;
+            if (millivolts >= 3130) return BatteryLevel.Medium;
+            if (millivolts >= 3000) return BatteryLevel.Low;
+            if (millivolts >= 2850) return BatteryLevel.Critical;
+            return BatteryLevel.Empty;
+        }
+
+        // Standard 1S Li-ion voltage curve (~3.3..4.2 V) for Pro 2 / GameCube NSO.
+        if (millivolts >= 3950) return BatteryLevel.Full;
+        if (millivolts >= 3720) return BatteryLevel.Medium;
+        if (millivolts >= 3550) return BatteryLevel.Low;
+        if (millivolts >= 3400) return BatteryLevel.Critical;
+        return BatteryLevel.Empty;
+    }
+
+    public static int DecodeBatteryPercent(ushort millivolts, bool isJoycon)
+    {
+        if (millivolts is < 2000 or > 4600)
+        {
+            return -1;
+        }
+
+        if (isJoycon && millivolts <= 3450)
+        {
+            return Math.Clamp((millivolts - 2800) * 100 / (3260 - 2800), 0, 100);
+        }
+
+        return Math.Clamp((millivolts - 3350) * 100 / (4150 - 3350), 0, 100);
+    }
+
+    public static int BatteryLevelToPercent(BatteryLevel level) => level switch
+    {
+        BatteryLevel.Full => 100,
+        BatteryLevel.Medium => 75,
+        BatteryLevel.Low => 50,
+        BatteryLevel.Critical => 20,
+        BatteryLevel.Empty => 5,
+        _ => -1
+    };
+
+    public static bool IsChargingFromState(byte chargeState, bool isUsb)
+        => isUsb || chargeState == 0x34;
+
+    public static (string BodyHex, string ButtonHex, string AccentHex) GetDefaultColors(Joycon.ControllerType type)
+    {
+        return type switch
+        {
+            Joycon.ControllerType.Joycon2Left => ("#2B2E33", "#1B1D21", "#3FA9F5"),
+            Joycon.ControllerType.Joycon2Right => ("#2B2E33", "#1B1D21", "#FF5E5B"),
+            Joycon.ControllerType.Pro2 => ("#26292E", "#E4E7EC", "#4B525E"),
+            Joycon.ControllerType.GameCubeNSO => ("#58429C", "#39B54A", "#9A8BD6"),
+            Joycon.ControllerType.JoyconLeft => ("#0AB9E6", "#1E1E1E", "#0AB9E6"),
+            Joycon.ControllerType.JoyconRight => ("#FF3C28", "#1E1E1E", "#FF3C28"),
+            Joycon.ControllerType.Pro => ("#2D3138", "#D8DCE2", "#4B525E"),
+            Joycon.ControllerType.SNES => ("#A8ACB5", "#5C4B99", "#8E7CC3"),
+            Joycon.ControllerType.NES => ("#C7C9CE", "#2B2E33", "#D12F2F"),
+            Joycon.ControllerType.N64 => ("#7D828C", "#2C5E9E", "#D4B83A"),
+            Joycon.ControllerType.FamicomI => ("#C4A882", "#7C2529", "#A12B2F"),
+            Joycon.ControllerType.FamicomII => ("#C4A882", "#7C2529", "#A12B2F"),
+            _ => ("#2D3138", "#E4E7EC", "#4B525E")
+        };
+    }
+
+    public static (string BodyHex, string ButtonHex, string AccentHex) ParseControllerColors(
+        ReadOnlySpan<byte> spiBytes,
+        Joycon.ControllerType type)
+    {
+        var defaults = GetDefaultColors(type);
+        var body = TryFormatRgb(spiBytes, 0) ?? defaults.BodyHex;
+        var button = TryFormatRgb(spiBytes, 3) ?? defaults.ButtonHex;
+        var highlight = TryFormatRgb(spiBytes, 6);
+        var grip = TryFormatRgb(spiBytes, 9);
+        var accent = highlight ?? grip ?? defaults.AccentHex;
+        return (body, button, accent);
+    }
+
+    private static string? TryFormatRgb(ReadOnlySpan<byte> data, int offset)
+    {
+        if (offset + 3 > data.Length)
+        {
+            return null;
+        }
+
+        var r = data[offset];
+        var g = data[offset + 1];
+        var b = data[offset + 2];
+
+        // Ignore unprogrammed (FF FF FF) or zeroed (00 00 00) SPI triplets.
+        if ((r == 0xFF && g == 0xFF && b == 0xFF) || (r == 0x00 && g == 0x00 && b == 0x00))
+        {
+            return null;
+        }
+
+        return $"#{r:X2}{g:X2}{b:X2}";
     }
 
     // GC analog trigger raw range ~36-240 -> 0-255

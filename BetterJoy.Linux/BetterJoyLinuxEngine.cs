@@ -43,7 +43,12 @@ public sealed record ControllerSnapshot(
     string? JoinedWith,
     string State,
     string EffectiveOutputMode = "xbox360",
-    string? OutputModeOverride = null);
+    string? OutputModeOverride = null,
+    int PlayerNumber = 1,
+    string BodyColorHex = "#2D3138",
+    string ButtonColorHex = "#E4E7EC",
+    string AccentColorHex = "#4B525E",
+    int BatteryPercent = -1);
 
 public sealed record EngineStatusSnapshot(
     string Version,
@@ -128,6 +133,7 @@ public sealed class BetterJoyLinuxEngine : IControllerUiHost, IDisposable
     private readonly LinuxUinputInjector _injector;
     private readonly LinuxEvdevGrabber _evdevGrabber;
     private readonly LinuxHidHotplugMonitor _hotplugMonitor;
+    private readonly LinuxUPowerBatteryManager _upowerBattery;
     private readonly List<KeyValuePair<string, short[]>> _motionCal = [];
     private readonly List<KeyValuePair<string, ushort[]>> _stickCal = [];
 
@@ -166,6 +172,7 @@ public sealed class BetterJoyLinuxEngine : IControllerUiHost, IDisposable
         _injector = new LinuxUinputInjector(_logger);
         _evdevGrabber = new LinuxEvdevGrabber(() => _programConfig.UseHIDHide, _logger);
         _hotplugMonitor = new LinuxHidHotplugMonitor(_logger);
+        _upowerBattery = new LinuxUPowerBatteryManager(_logger);
     }
 
     private void OnMessageLogged(string message, LogLevel level, Exception? ex)
@@ -252,6 +259,7 @@ public sealed class BetterJoyLinuxEngine : IControllerUiHost, IDisposable
         }
 
         _evdevGrabber.UnhideAll();
+        _upowerBattery.Dispose();
         _injector.Dispose();
         StateChanged?.Invoke();
     }
@@ -284,7 +292,12 @@ public sealed class BetterJoyLinuxEngine : IControllerUiHost, IDisposable
                     JoinedWith: c.Other != null && c.Other != c ? c.Other.Path : null,
                     State: c.State.ToString(),
                     EffectiveOutputMode: c.EffectiveOutputMode.ToConfigString(),
-                    OutputModeOverride: c.OutputModeOverride?.ToConfigString()));
+                    OutputModeOverride: c.OutputModeOverride?.ToConfigString(),
+                    PlayerNumber: _manager.GetLogicalPlayerIndex(c) + 1,
+                    BodyColorHex: c.BodyColorHex,
+                    ButtonColorHex: c.ButtonColorHex,
+                    AccentColorHex: c.AccentColorHex,
+                    BatteryPercent: c.BatteryPercent));
             }
         }
 
@@ -449,12 +462,32 @@ public sealed class BetterJoyLinuxEngine : IControllerUiHost, IDisposable
     public ushort[]? ActiveCaliSticksData(string serNum)
         => _stickCal.FirstOrDefault(p => p.Key == serNum).Value;
 
-    public void AddController(IControllerDevice controller) => StateChanged?.Invoke();
-    public void RemoveController(IControllerDevice controller) => StateChanged?.Invoke();
+    public void AddController(IControllerDevice controller)
+    {
+        _upowerBattery.SyncController(controller);
+        StateChanged?.Invoke();
+    }
+
+    public void RemoveController(IControllerDevice controller)
+    {
+        _upowerBattery.RemoveController(controller);
+        StateChanged?.Invoke();
+    }
+
     public void JoinJoycon(IControllerDevice controller, IControllerDevice other) => StateChanged?.Invoke();
     public void SplitJoycon(IControllerDevice controller, IControllerDevice other) => StateChanged?.Invoke();
-    public void SetBatteryColor(IControllerDevice controller, BatteryLevel batteryLevel) => StateChanged?.Invoke();
-    public void SetCharging(IControllerDevice controller, bool charging) => StateChanged?.Invoke();
+
+    public void SetBatteryColor(IControllerDevice controller, BatteryLevel batteryLevel)
+    {
+        _upowerBattery.SyncController(controller);
+        StateChanged?.Invoke();
+    }
+
+    public void SetCharging(IControllerDevice controller, bool charging)
+    {
+        _upowerBattery.SyncController(controller);
+        StateChanged?.Invoke();
+    }
     public void Tooltip(string msg) => _logger.Log(msg, LogLevel.Info);
 
     public void Dispose()

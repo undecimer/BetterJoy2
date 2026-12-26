@@ -41,6 +41,7 @@ public sealed class LinuxSwitch2BleTransport : ISwitch2Transport
     private ushort _rumbleHandle;
     private ushort _audioOutputHandle;
     private ushort _audioCommandHandle;
+    private bool _audioCommandWriteNoResp = true;
     private readonly HashSet<ushort> _inputNotifyHandles = [];
 
     private CancellationTokenSource? _rumbleCts;
@@ -117,7 +118,9 @@ public sealed class LinuxSwitch2BleTransport : ISwitch2Transport
         if (_productId == Ns2Protocol.PidPro2)
         {
             _audioOutputHandle = chars.FirstOrDefault(c => c.Uuid == Ns2Protocol.AudioOutputCharPro2)?.ValueHandle ?? 0;
-            _audioCommandHandle = chars.FirstOrDefault(c => c.Uuid == Ns2Protocol.AudioCommandCharPro2)?.ValueHandle ?? 0;
+            var audioCmdChar = chars.FirstOrDefault(c => c.Uuid == Ns2Protocol.AudioCommandCharPro2);
+            _audioCommandHandle = audioCmdChar?.ValueHandle ?? 0;
+            _audioCommandWriteNoResp = audioCmdChar?.CanWriteWithoutResponse ?? true;
         }
 
         // Handle-order fallback matching Windows Switch2BleTransport
@@ -143,7 +146,7 @@ public sealed class LinuxSwitch2BleTransport : ISwitch2Transport
 
         Log($"GATT handles on {_peerMac}: input=0x{_inputHandle:X4}(cccd={inputChar.Cccd?.ToString("X4") ?? "-"}) " +
             $"cmd=0x{_commandHandle:X4} resp=0x{_responseHandle:X4}(cccd={responseChar.Cccd?.ToString("X4") ?? "-"}) " +
-            $"rumble=0x{_rumbleHandle:X4} audioOut=0x{_audioOutputHandle:X4} audioCmd=0x{_audioCommandHandle:X4} " +
+            $"rumble=0x{_rumbleHandle:X4} audioOut=0x{_audioOutputHandle:X4} audioCmd=0x{_audioCommandHandle:X4}(wnr={_audioCommandWriteNoResp}) " +
             $"needsHostPair={_needsHostPair}");
 
         if (responseChar.Cccd.HasValue)
@@ -392,7 +395,22 @@ public sealed class LinuxSwitch2BleTransport : ISwitch2Transport
     public async Task SetPlayerLedAsync(int padId, CancellationToken ct)
         => await SendCommandAsync(0x09, 0x07, Ns2Protocol.BuildPlayerLedCommand(padId), ct);
 
-    public async Task<bool> WriteBleAudioCommandAsync(byte[] payload, CancellationToken ct)
+    public Task<bool> WriteBleAudioCommandAsync(byte[] payload, CancellationToken ct)
+    {
+        if (_att == null || _audioCommandHandle == 0 || _disposed || ct.IsCancellationRequested)
+        {
+            return Task.FromResult(false);
+        }
+
+        if (_audioCommandWriteNoResp)
+        {
+            return Task.FromResult(_att.WriteCommand(_audioCommandHandle, payload));
+        }
+
+        return WriteBleAudioCommandWithResponseAsync(payload, ct);
+    }
+
+    private async Task<bool> WriteBleAudioCommandWithResponseAsync(byte[] payload, CancellationToken ct)
     {
         if (_att == null || _audioCommandHandle == 0) return false;
         try

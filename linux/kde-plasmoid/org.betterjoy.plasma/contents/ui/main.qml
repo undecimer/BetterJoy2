@@ -14,7 +14,8 @@ PlasmoidItem {
     property string guiPath: "$HOME/.local/bin/betterjoy-gui"
 
     readonly property var controllers: (statusData && statusData.Controllers) ? statusData.Controllers : []
-    readonly property int controllerCount: controllers.length
+    readonly property var displayItems: groupControllers(controllers)
+    readonly property int controllerCount: displayItems.length
     readonly property bool daemonOnline: statusData !== null
 
     readonly property var outputModes: [
@@ -80,6 +81,47 @@ PlasmoidItem {
         var cur = curOverride ? String(curOverride).toLowerCase() : "default"
         var idx = order.indexOf(cur)
         return order[(idx + 1) % order.length]
+    }
+
+    function fmtBattery(c) {
+        var base = (c.BatteryPercent >= 0) ? (c.Battery + " (" + c.BatteryPercent + "%)") : c.Battery
+        return base + (c.Charging ? " ⚡" : "")
+    }
+
+    function groupControllers(list) {
+        if (!list || list.length === 0) return []
+        var byPath = {}
+        for (var i = 0; i < list.length; i++) byPath[list[i].Path] = list[i]
+        var seen = {}
+        var out = []
+        for (var j = 0; j < list.length; j++) {
+            var c = list[j]
+            if (seen[c.Path]) continue
+            seen[c.Path] = true
+            var pNum = c.PlayerNumber > 0 ? c.PlayerNumber : (c.PadId + 1)
+            if (c.IsJoined && c.JoinedWith && c.JoinedWith !== c.Path && byPath[c.JoinedWith] && !seen[c.JoinedWith]) {
+                var o = byPath[c.JoinedWith]
+                seen[o.Path] = true
+                var left = c.IsLeft ? c : o
+                var right = c.IsLeft ? o : c
+                out.push({
+                    playerNumber: pNum,
+                    primary: left,
+                    secondary: right,
+                    title: String(left.Type).indexOf("2") !== -1 ? "Joy-Con 2 Pair" : "Joy-Con Pair",
+                    battery: "L:" + fmtBattery(left) + " R:" + fmtBattery(right)
+                })
+            } else {
+                out.push({
+                    playerNumber: pNum,
+                    primary: c,
+                    secondary: null,
+                    title: c.Name,
+                    battery: fmtBattery(c)
+                })
+            }
+        }
+        return out
     }
 
     Timer {
@@ -193,7 +235,7 @@ PlasmoidItem {
         }
 
         Repeater {
-            model: root.controllers
+            model: root.displayItems
             delegate: Kirigami.AbstractCard {
                 Layout.fillWidth: true
                 contentItem: ColumnLayout {
@@ -205,37 +247,41 @@ PlasmoidItem {
                             Layout.fillWidth: true
                             elide: Text.ElideRight
                             font.bold: true
-                            text: "P" + (modelData.PadId + 1) + " · " + modelData.Name
+                            text: "P" + modelData.playerNumber + " · " + modelData.title
                         }
                         PlasmaComponents.Label {
                             font.pointSize: Kirigami.Theme.smallFont.pointSize
                             opacity: 0.8
-                            text: modelData.Battery + (modelData.Charging ? " ⚡" : "")
+                            text: modelData.battery
                         }
                     }
 
                     PlasmaComponents.Label {
                         font.pointSize: Kirigami.Theme.smallFont.pointSize
                         opacity: 0.72
-                        text: modelData.Transport + " · " + (modelData.EffectiveOutputMode || "xbox360")
-                            + (modelData.OutputModeOverride ? "*" : "")
-                            + (modelData.IsJoined ? " · Joined" : "")
+                        text: modelData.primary.Transport + " · " + (modelData.primary.EffectiveOutputMode || "xbox360")
+                            + (modelData.primary.OutputModeOverride ? "*" : "")
                     }
 
                     RowLayout {
                         spacing: Kirigami.Units.smallSpacing
                         PlasmaComponents.Button {
                             text: "Locate"
-                            onClicked: root.runCmd(root.cliPath + " locate " + root.shQuote(modelData.Path))
+                            onClicked: {
+                                root.runCmd(root.cliPath + " locate " + root.shQuote(modelData.primary.Path))
+                                if (modelData.secondary) {
+                                    root.runCmd(root.cliPath + " locate " + root.shQuote(modelData.secondary.Path))
+                                }
+                            }
                         }
                         PlasmaComponents.Button {
                             text: "Cycle Mode"
-                            onClicked: root.runCmd(root.cliPath + " mode " + root.shQuote(modelData.Path) + " " + root.nextMode(modelData.OutputModeOverride))
+                            onClicked: root.runCmd(root.cliPath + " mode " + root.shQuote(modelData.primary.Path) + " " + root.nextMode(modelData.primary.OutputModeOverride))
                         }
                         PlasmaComponents.Button {
-                            visible: Boolean(modelData.IsJoycon)
-                            text: modelData.IsJoined ? "Split" : "Join"
-                            onClicked: root.runCmd(root.cliPath + " join " + root.shQuote(modelData.Path))
+                            visible: Boolean(modelData.primary.IsJoycon)
+                            text: modelData.secondary || modelData.primary.IsJoined ? "Split" : "Join"
+                            onClicked: root.runCmd(root.cliPath + " join " + root.shQuote(modelData.primary.Path))
                         }
                     }
                 }

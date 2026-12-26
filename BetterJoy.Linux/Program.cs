@@ -37,6 +37,7 @@ public static class Program
             "setup-udev" or "update-rules" => await SetupUdevAsync(),
             "doctor" => RunDoctor(),
             "--selftest-uinput" => RunUinputSelfTest(),
+            "--selftest-battery" => RunBatterySelfTest(),
             "-h" or "--help" or "help" => PrintHelp(),
             _ => PrintUnknown(cmd)
         };
@@ -418,6 +419,38 @@ public static class Program
         ds4.Disconnect();
 
         return xboxOk && ds4Ok && xEmitted && dEmitted ? 0 : 1;
+    }
+
+    private static int RunBatterySelfTest()
+    {
+        Console.WriteLine("Running live /dev/uhid UPower battery smoke test...");
+        using var bat = new LinuxUhidBatteryDevice("BetterJoy2 Battery Test", isUsb: false, mac: "98:b6:e9:be:ef:01");
+        bat.Connect();
+        _ = bat.UpdateBattery(82, charging: false);
+        Thread.Sleep(1500);
+
+        var psDir = "/sys/class/power_supply";
+        var found = false;
+        if (Directory.Exists(psDir))
+        {
+            foreach (var entry in Directory.EnumerateFileSystemEntries(psDir))
+            {
+                var name = Path.GetFileName(entry);
+                var modelPath = Path.Combine(entry, "model_name");
+                var capPath = Path.Combine(entry, "capacity");
+                var model = File.Exists(modelPath) ? File.ReadAllText(modelPath).Trim() : "";
+                var cap = File.Exists(capPath) ? File.ReadAllText(capPath).Trim() : "";
+                if (model.Contains("BetterJoy2", StringComparison.OrdinalIgnoreCase) || name.Contains("b110", StringComparison.OrdinalIgnoreCase))
+                {
+                    Console.WriteLine($"power_supply found: {name} model='{model}' capacity={cap}%");
+                    found = true;
+                }
+            }
+        }
+
+        Console.WriteLine($"UPower test result: found={found}");
+        bat.Disconnect();
+        return found ? 0 : 1;
     }
 
     private static void CheckLib(string soName, string label, ref int issues, bool required = true)

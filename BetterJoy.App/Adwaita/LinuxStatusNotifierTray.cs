@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using BetterJoy.Localization;
 using Tmds.DBus.Protocol;
 
 namespace BetterJoy.App.Adwaita;
@@ -35,6 +36,7 @@ internal sealed class LinuxStatusNotifierTray : IDisposable
     private CancellationTokenSource? _cts;
     private volatile bool _disposed;
     private uint _menuRevision = 1;
+    private readonly Action _langChangedHandler;
 
     public LinuxStatusNotifierTray(Action onShow, Action onPair, Action onQuit, string iconName = "betterjoy-symbolic")
     {
@@ -43,6 +45,8 @@ internal sealed class LinuxStatusNotifierTray : IDisposable
         _onQuit = onQuit;
         _iconName = iconName;
         _iconThemePath = LinuxTrayIconHelper.ResolveIconThemePath(iconName) ?? string.Empty;
+        _langChangedHandler = () => { _menuRevision++; };
+        L.LanguageChanged += _langChangedHandler;
     }
 
     public void Start()
@@ -212,10 +216,10 @@ internal sealed class LinuxStatusNotifierTray : IDisposable
                 writer.WriteVariantString("submenu");
                 break;
             case 1:
-                WriteLabelProp(ref writer, "Show BetterJoy2");
+                WriteLabelProp(ref writer, L.T("tray_show"));
                 break;
             case 2:
-                WriteLabelProp(ref writer, "Pair Switch 2 (BLE)");
+                WriteLabelProp(ref writer, L.T("tray_pair"));
                 break;
             case 3:
                 writer.WriteDictionaryEntryStart();
@@ -223,7 +227,7 @@ internal sealed class LinuxStatusNotifierTray : IDisposable
                 writer.WriteVariantString("separator");
                 break;
             case 4:
-                WriteLabelProp(ref writer, "Quit");
+                WriteLabelProp(ref writer, L.T("tray_quit"));
                 break;
         }
         writer.WriteDictionaryEnd(props);
@@ -262,6 +266,7 @@ internal sealed class LinuxStatusNotifierTray : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        L.LanguageChanged -= _langChangedHandler;
 
         try { _cts?.Cancel(); } catch { }
         try { _conn?.Dispose(); } catch { }
@@ -428,14 +433,14 @@ internal sealed class LinuxStatusNotifierTray : IDisposable
                             var props = reply.WriteDictionaryStart();
                             switch (id)
                             {
-                                case 1: WriteLabelProp(ref reply, "Show BetterJoy2"); break;
-                                case 2: WriteLabelProp(ref reply, "Pair Switch 2 (BLE)"); break;
+                                case 1: WriteLabelProp(ref reply, L.T("tray_show")); break;
+                                case 2: WriteLabelProp(ref reply, L.T("tray_pair")); break;
                                 case 3:
                                     reply.WriteDictionaryEntryStart();
                                     reply.WriteString("type");
                                     reply.WriteVariantString("separator");
                                     break;
-                                case 4: WriteLabelProp(ref reply, "Quit"); break;
+                                case 4: WriteLabelProp(ref reply, L.T("tray_quit")); break;
                             }
                             reply.WriteDictionaryEnd(props);
                         }

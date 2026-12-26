@@ -5,7 +5,11 @@ using BetterJoy.Logging;
 
 namespace BetterJoy.Platform;
 
-public readonly record struct Pro2AudioOptions(bool OutputEnabled, bool UsbMicEnabled, bool AutoSwitchUsbMic);
+public readonly record struct Pro2AudioOptions(
+    bool OutputEnabled,
+    bool UsbMicEnabled,
+    bool AutoSwitchUsbMic,
+    bool MirrorSystemAudio = true);
 
 public interface ISwitch2AudioBridge : IDisposable
 {

@@ -170,7 +170,13 @@ public class Joycon : IControllerDevice
     private StickLimitsCalibration _activeStick2 = new();
 
     public BatteryLevel Battery { get; private set; } = BatteryLevel.Unknown;
+    public int BatteryPercent => BetterJoy.Controller.Switch2.Ns2Protocol.BatteryLevelToPercent(Battery);
     public bool Charging { get; private set; }
+    public string BodyColorHex { get; private set; } = "#2D3138";
+    public string ButtonColorHex { get; private set; } = "#D8DCE2";
+    public string AccentColorHex { get; private set; } = "#4B525E";
+    private float _gyroMouseAccumX;
+    private float _gyroMouseAccumY;
 
     private StickDeadZoneCalibration _deadZone;
     private StickDeadZoneCalibration _deadZone2;
@@ -319,6 +325,7 @@ public class Joycon : IControllerDevice
         OutSwitchPro.FeedbackReceived += SwitchPro_FeedbackReceived;
 
         TimestampCreation = new DateTimeOffset(DateTime.UtcNow).ToUnixTimeMilliseconds();
+        (BodyColorHex, ButtonColorHex, AccentColorHex) = BetterJoy.Controller.Switch2.Ns2Protocol.GetDefaultColors(type);
     }
 
     public bool IsPro => Type is ControllerType.Pro;
@@ -364,18 +371,8 @@ public class Joycon : IControllerDevice
 
     public bool SetLEDByPadID()
     {
-        int id;
-        if (!IsJoined)
-        {
-            // Set LED to current Pad ID
-            id = PadId;
-        }
-        else
-        {
-            // Set LED to current Joycon Pair
-            id = Math.Min(Other.PadId, PadId);
-        }
-
+        var id = RuntimeContext.Mgr?.GetLogicalPlayerIndex(this)
+            ?? (IsJoined && Other != null ? Math.Min(Other.PadId, PadId) : PadId);
         return SetLEDByPlayerNum(id);
     }
 
@@ -1714,7 +1711,7 @@ public class Joycon : IControllerDevice
             }
         }
 
-        if (IsPrimaryGyro)
+        if (IsGyroFeatureTarget())
         {
             float dt = _AHRS.SamplePeriod;
 
@@ -1746,23 +1743,46 @@ public class Joycon : IControllerDevice
                 // gyro data is in degrees/s
                 if (Settings.Value("active_gyro") == "0" || ActiveGyro)
                 {
-                    int dx, dy;
+                    float rawDx, rawDy;
 
                     if (Config.UseFilteredMotion)
                     {
-                        dx = (int)(Config.GyroMouseSensitivity[0] * (_curRotation[1] - _curRotation[4])); // yaw
-                        dy = (int)-(Config.GyroMouseSensitivity[1] * (_curRotation[0] - _curRotation[3])); // pitch
+                        rawDx = Config.GyroMouseSensitivity[0] * (_curRotation[1] - _curRotation[4]); // yaw
+                        rawDy = -(Config.GyroMouseSensitivity[1] * (_curRotation[0] - _curRotation[3])); // pitch
                     }
                     else
                     {
-                        dx = (int)(Config.GyroMouseSensitivity[0] * (_motion.Gyroscope.Z * dt));
-                        dy = (int)-(Config.GyroMouseSensitivity[1] * (_motion.Gyroscope.Y * dt));
+                        rawDx = Config.GyroMouseSensitivity[0] * (_motion.Gyroscope.Z * dt);
+                        rawDy = -(Config.GyroMouseSensitivity[1] * (_motion.Gyroscope.Y * dt));
                     }
 
-                    RuntimeContext.InputInjector.MoveMouseBy(dx, dy);
+                    if (float.IsFinite(rawDx) && float.IsFinite(rawDy))
+                    {
+                        _gyroMouseAccumX += Math.Clamp(rawDx, -120f, 120f);
+                        _gyroMouseAccumY += Math.Clamp(rawDy, -120f, 120f);
+                        var dx = (int)_gyroMouseAccumX;
+                        var dy = (int)_gyroMouseAccumY;
+                        _gyroMouseAccumX -= dx;
+                        _gyroMouseAccumY -= dy;
+                        if (dx != 0 || dy != 0)
+                        {
+                            RuntimeContext.InputInjector.MoveMouseBy(dx, dy);
+                        }
+                    }
                 }
             }
         }
+    }
+
+    private bool IsGyroFeatureTarget()
+    {
+        if (string.IsNullOrWhiteSpace(Config.GyroTarget) ||
+            string.Equals(Config.GyroTarget, "all", StringComparison.OrdinalIgnoreCase))
+        {
+            return IsPrimaryGyro;
+        }
+
+        return string.Equals(SerialOrMac, Config.GyroTarget, StringComparison.OrdinalIgnoreCase);
     }
 
     private void DoThingsWithButtons()
@@ -2867,6 +2887,25 @@ public class Joycon : IControllerDevice
         if (!ok)
         {
             Log("Error while reading calibration datas.", LogLevel.Error);
+        }
+
+        // Non-fatal read of Switch 1 body/button/grip colors from SPI 0x6050
+        try
+        {
+            var colorOk = true;
+            var colorData = ReadSPICheck(SPIPage.Colors, ref colorOk);
+            if (colorOk && colorData.Length >= 6)
+            {
+                (BodyColorHex, ButtonColorHex, AccentColorHex) = BetterJoy.Controller.Switch2.Ns2Protocol.ParseControllerColors(colorData, Type);
+            }
+            else
+            {
+                (BodyColorHex, ButtonColorHex, AccentColorHex) = BetterJoy.Controller.Switch2.Ns2Protocol.GetDefaultColors(Type);
+            }
+        }
+        catch
+        {
+            (BodyColorHex, ButtonColorHex, AccentColorHex) = BetterJoy.Controller.Switch2.Ns2Protocol.GetDefaultColors(Type);
         }
 
         _DumpedCalibration = ok;

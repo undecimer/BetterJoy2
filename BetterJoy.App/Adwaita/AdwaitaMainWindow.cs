@@ -6,36 +6,45 @@ using System.Reflection;
 using System.Threading.Tasks;
 using BetterJoy.Controller.Mapping;
 using BetterJoy.Linux;
+using BetterJoy.Localization;
+using BetterJoy.Platform;
 
 namespace BetterJoy.App.Adwaita;
 
 internal sealed class AdwaitaMainWindow
 {
-    private static readonly (string Label, string Tag)[] GlobalOutputModes =
+    private static readonly (string Key, string Tag)[] GlobalOutputModes =
     [
-        ("Xbox 360 (Default)", "xbox360"),
-        ("Switch Pro (Native)", "switchpro"),
-        ("DualSense (PS5)", "dualsense"),
-        ("DualShock 4 (PS4)", "ds4"),
-        ("None (DSU Only)", "none")
+        ("mode_xbox360_default", "xbox360"),
+        ("mode_switchpro", "switchpro"),
+        ("mode_dualsense", "dualsense"),
+        ("mode_ds4", "ds4"),
+        ("mode_none", "none")
     ];
 
-    private static readonly (string Label, string Tag)[] PerControllerOutputModes =
+    private static readonly (string Key, string Tag)[] PerControllerOutputModes =
     [
-        ("Default (Global)", "default"),
-        ("Xbox 360", "xbox360"),
-        ("Switch Pro (Native)", "switchpro"),
-        ("DualSense (PS5)", "dualsense"),
-        ("DualShock 4 (PS4)", "ds4"),
-        ("None (DSU Only)", "none")
+        ("mode_default_global", "default"),
+        ("mode_xbox360", "xbox360"),
+        ("mode_switchpro", "switchpro"),
+        ("mode_dualsense", "dualsense"),
+        ("mode_ds4", "ds4"),
+        ("mode_none", "none")
     ];
 
-    private static readonly (string Label, string Value)[] GyroModes =
+    private static readonly (string Key, string Value)[] GyroModes =
     [
-        ("None", "none"),
-        ("Mouse", "mouse"),
-        ("Left Stick", "joy_left"),
-        ("Right Stick", "joy_right")
+        ("gyro_none", "none"),
+        ("gyro_mouse", "mouse"),
+        ("gyro_joy_left", "joy_left"),
+        ("gyro_joy_right", "joy_right")
+    ];
+
+    private static readonly (string Key, string Value)[] CloseBehaviorOptions =
+    [
+        ("close_opt_ask", "ask"),
+        ("close_opt_tray", "tray"),
+        ("close_opt_quit", "quit")
     ];
 
     private readonly Adw.Application _app;
@@ -46,20 +55,46 @@ internal sealed class AdwaitaMainWindow
     private readonly Adw.ViewStack _viewStack;
     private readonly Adw.Banner _rulesBanner;
     private readonly Gtk.Button _pairButton;
+    private readonly Gtk.MenuButton _menuButton;
+    private readonly Adw.ViewStackPage _controllersStackPage;
+    private readonly Adw.ViewStackPage _settingsStackPage;
+    private readonly Adw.ViewStackPage _logsStackPage;
 
     // Controllers page widgets
+    private readonly Adw.PreferencesGroup _outputGroup;
     private readonly Adw.ComboRow _globalOutputRow;
     private readonly Adw.ActionRow _bridgeStatusRow;
     private readonly Adw.StatusPage _emptyStatePage;
     private readonly Adw.PreferencesGroup _emptyGroup;
     private readonly Adw.PreferencesGroup _connectedGroup;
     private readonly List<Gtk.Widget> _controllerRows = [];
+    private readonly HashSet<string> _expandedKeys = new(StringComparer.OrdinalIgnoreCase);
 
     // Settings page widgets
-    private readonly Dictionary<string, Adw.SwitchRow> _switchRows = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Adw.PreferencesGroup _generalGroup;
+    private readonly Adw.ComboRow _languageRow;
+    private readonly Adw.ComboRow _closeBehaviorRow;
+    private readonly Adw.PreferencesGroup _virtualGroup;
+    private readonly Adw.PreferencesGroup _layoutGroup;
+    private readonly Adw.PreferencesGroup _audioGroup;
+    private readonly Adw.PreferencesGroup _gyroGroup;
+    private readonly Adw.PreferencesGroup _diagGroup;
+    private readonly Adw.ActionRow _rulesActionRow;
+    private readonly Gtk.Button _rulesUpdateBtn;
+    private readonly Adw.ActionRow _doctorActionRow;
+    private readonly Gtk.Button _doctorSettingsBtn;
+    private readonly Dictionary<string, (Adw.SwitchRow Row, string TitleKey, string SubKey)> _switchRows = new(StringComparer.OrdinalIgnoreCase);
     private readonly Adw.ComboRow _gyroModeRow;
+    private readonly Adw.ComboRow _gyroTargetRow;
+    private readonly List<string> _gyroTargetValues = ["all"];
+    private string _configuredGyroTarget = "all";
+    private string _configuredCloseBehavior = "ask";
+    private string _lastGyroTargetSig = string.Empty;
 
     // Logs page widgets
+    private readonly Gtk.Label _logsTitleLabel;
+    private readonly Gtk.Button _logsDoctorBtn;
+    private readonly Gtk.Button _logsCopyBtn;
     private readonly Gtk.TextView _logTextView;
     private readonly Gtk.TextBuffer _logBuffer;
     private readonly Gtk.ScrolledWindow _logScrolled;
@@ -67,13 +102,17 @@ internal sealed class AdwaitaMainWindow
     private readonly Dictionary<string, Gdk.Texture?> _iconCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Action<EngineStatusSnapshot> _statusHandler;
     private readonly Action<string> _logHandler;
+    private readonly Action _langChangedHandler;
 
     private uint _refreshTimerId;
     private bool _loadingConfig;
     private bool _buildingCards;
     private bool _shuttingDown;
+    private bool _closeDialogOpen;
     private bool _pairing;
     private volatile string _lastCardsSignature = string.Empty;
+
+    public bool ForceQuit { get; set; }
 
     public AdwaitaMainWindow(Adw.Application app, BackendSession session, Action onShutdownRequested)
     {
@@ -101,46 +140,44 @@ internal sealed class AdwaitaMainWindow
         viewSwitcher.SetPolicy(Adw.ViewSwitcherPolicy.Wide);
         header.SetTitleWidget(viewSwitcher);
 
-        _pairButton = Gtk.Button.NewWithLabel("Pair Switch 2");
+        _pairButton = Gtk.Button.NewWithLabel(L.T("btn_pair"));
         _pairButton.AddCssClass("suggested-action");
-        _pairButton.SetTooltipText("Pair a Switch 2 controller over Bluetooth LE (hold SYNC)");
+        _pairButton.SetTooltipText(L.T("tray_pair"));
         _pairButton.OnClicked += (_, _) => _ = TriggerPairAsync();
         header.PackStart(_pairButton);
 
-        var menu = Gio.Menu.New();
-        menu.Append("Run Doctor", "app.doctor");
-        menu.Append("Update System Rules", "app.update-rules");
-        var aboutSection = Gio.Menu.New();
-        aboutSection.Append("About BetterJoy2", "app.about");
-        aboutSection.Append("Quit", "app.quit");
-        menu.AppendSection(null, aboutSection);
-
-        var menuButton = Gtk.MenuButton.New();
-        menuButton.SetIconName("open-menu-symbolic");
-        menuButton.SetTooltipText("Main Menu");
-        menuButton.SetMenuModel(menu);
-        header.PackEnd(menuButton);
+        _menuButton = Gtk.MenuButton.New();
+        _menuButton.SetIconName("open-menu-symbolic");
+        _menuButton.SetTooltipText(L.T("menu_main"));
+        _menuButton.SetMenuModel(BuildPrimaryMenu());
+        header.PackEnd(_menuButton);
 
         toolbarView.AddTopBar(header);
 
         // System udev rules banner (shown only when rules are missing or outdated)
-        _rulesBanner = Adw.Banner.New("System rules update available");
-        _rulesBanner.SetButtonLabel("Update System Rules");
+        _rulesBanner = Adw.Banner.New(L.T("rules_banner_title"));
+        _rulesBanner.SetButtonLabel(L.T("btn_update_rules"));
         _rulesBanner.SetRevealed(false);
         _rulesBanner.OnButtonClicked += (_, _) => _ = TriggerUpdateRulesAsync();
         toolbarView.AddTopBar(_rulesBanner);
 
         // Build Pages
-        var controllersPage = BuildControllersPage(out _globalOutputRow, out _bridgeStatusRow, out _emptyStatePage, out _emptyGroup, out _connectedGroup);
-        var settingsPage = BuildSettingsPage(out _gyroModeRow);
-        var logsPage = BuildLogsPage(out _logTextView, out _logBuffer, out _logScrolled);
+        var controllersPage = BuildControllersPage(
+            out _outputGroup, out _globalOutputRow, out _bridgeStatusRow,
+            out _emptyStatePage, out _emptyGroup, out _connectedGroup);
+        var settingsPage = BuildSettingsPage(
+            out _generalGroup, out _languageRow, out _closeBehaviorRow,
+            out _virtualGroup, out _layoutGroup, out _audioGroup,
+            out _gyroGroup, out _gyroModeRow, out _gyroTargetRow,
+            out _diagGroup, out _rulesActionRow, out _rulesUpdateBtn,
+            out _doctorActionRow, out _doctorSettingsBtn);
+        var logsPage = BuildLogsPage(
+            out _logsTitleLabel, out _logsDoctorBtn, out _logsCopyBtn,
+            out _logTextView, out _logBuffer, out _logScrolled);
 
-        var p1 = _viewStack.AddTitledWithIcon(controllersPage, "controllers", "Controllers", "input-gaming-symbolic");
-        p1.SetTitle("Controllers");
-        var p2 = _viewStack.AddTitledWithIcon(settingsPage, "settings", "Settings", "preferences-system-symbolic");
-        p2.SetTitle("Settings");
-        var p3 = _viewStack.AddTitledWithIcon(logsPage, "logs", "Logs", "utilities-terminal-symbolic");
-        p3.SetTitle("Logs");
+        _controllersStackPage = _viewStack.AddTitledWithIcon(controllersPage, "controllers", L.T("tab_controllers"), "input-gaming-symbolic");
+        _settingsStackPage = _viewStack.AddTitledWithIcon(settingsPage, "settings", L.T("tab_settings"), "preferences-system-symbolic");
+        _logsStackPage = _viewStack.AddTitledWithIcon(logsPage, "logs", L.T("tab_logs"), "utilities-terminal-symbolic");
 
         toolbarView.SetContent(_viewStack);
         _toastOverlay.SetChild(toolbarView);
@@ -148,21 +185,118 @@ internal sealed class AdwaitaMainWindow
 
         _statusHandler = status => PostToMain(() => RenderStatus(status));
         _logHandler = line => PostToMain(() => AppendLogLine(line));
+        _langChangedHandler = () => PostToMain(ApplyTranslations);
         _session.StatusChanged += _statusHandler;
         _session.LogLineAppended += _logHandler;
+        L.LanguageChanged += _langChangedHandler;
 
-        _window.OnCloseRequest += (_, _) =>
-        {
-            _onShutdownRequested();
-            return false;
-        };
+        _window.OnCloseRequest += (_, _) => HandleCloseRequest();
 
         _ = InitializeBackendAsync();
     }
 
     public void Present() => _window.Present();
 
+    public void ShowAndPresent()
+    {
+        _window.SetVisible(true);
+        _window.Present();
+    }
+
     public void TriggerPairFromOutside() => _ = TriggerPairAsync();
+
+    private static string EscapeMarkup(string text) => GLib.Functions.MarkupEscapeText(text, -1);
+
+    private Gio.Menu BuildPrimaryMenu()
+    {
+        var menu = Gio.Menu.New();
+        menu.Append(L.T("btn_doctor"), "app.doctor");
+        menu.Append(L.T("btn_update_rules"), "app.update-rules");
+        var aboutSection = Gio.Menu.New();
+        aboutSection.Append(L.T("btn_about"), "app.about");
+        aboutSection.Append(L.T("btn_quit"), "app.quit");
+        menu.AppendSection(null, aboutSection);
+        return menu;
+    }
+
+    private bool HandleCloseRequest()
+    {
+        if (ForceQuit || _shuttingDown)
+        {
+            _onShutdownRequested();
+            return false;
+        }
+
+        var behavior = (_configuredCloseBehavior ?? "ask").Trim().ToLowerInvariant();
+        if (behavior == "tray")
+        {
+            _window.SetVisible(false);
+            return true;
+        }
+
+        if (behavior == "quit")
+        {
+            ForceQuit = true;
+            _onShutdownRequested();
+            return false;
+        }
+
+        if (!_closeDialogOpen)
+        {
+            ShowCloseConfirmDialog();
+        }
+        return true;
+    }
+
+    private void ShowCloseConfirmDialog()
+    {
+        _closeDialogOpen = true;
+        var dialog = Adw.AlertDialog.New(L.T("close_title"), L.T("close_body"));
+        dialog.AddResponse("cancel", L.T("btn_cancel"));
+        dialog.AddResponse("tray", L.T("close_btn_tray"));
+        dialog.AddResponse("quit", L.T("close_btn_quit"));
+        dialog.SetResponseAppearance("quit", Adw.ResponseAppearance.Destructive);
+        dialog.SetDefaultResponse("tray");
+        dialog.SetCloseResponse("cancel");
+
+        var rememberCheck = Gtk.CheckButton.NewWithLabel(L.T("close_remember"));
+        rememberCheck.SetHalign(Gtk.Align.Center);
+        rememberCheck.SetMarginTop(6);
+        dialog.SetExtraChild(rememberCheck);
+
+        dialog.OnResponse += (dlg, args) =>
+        {
+            _ = dlg;
+            _closeDialogOpen = false;
+            var response = args.Response;
+            var remember = rememberCheck.GetActive();
+
+            if (response == "tray")
+            {
+                if (remember)
+                {
+                    _configuredCloseBehavior = "tray";
+                    SyncCloseBehaviorCombo();
+                    _ = _session.SetConfigAsync("CloseBehavior", "tray");
+                }
+                _window.SetVisible(false);
+            }
+            else if (response == "quit")
+            {
+                if (remember)
+                {
+                    _configuredCloseBehavior = "quit";
+                    SyncCloseBehaviorCombo();
+                    _ = _session.SetConfigAsync("CloseBehavior", "quit");
+                }
+                ForceQuit = true;
+                _onShutdownRequested();
+                _app.Quit();
+            }
+        };
+
+        dialog.Present(_window);
+    }
 
     public void PrepareShutdown()
     {
@@ -177,6 +311,7 @@ internal sealed class AdwaitaMainWindow
 
         _session.StatusChanged -= _statusHandler;
         _session.LogLineAppended -= _logHandler;
+        L.LanguageChanged -= _langChangedHandler;
     }
 
     private void RegisterAppActions()
@@ -186,7 +321,7 @@ internal sealed class AdwaitaMainWindow
         {
             _viewStack.SetVisibleChildName("logs");
             _session.RunDoctor();
-            ShowToast("Doctor check completed — see Logs");
+            ShowToast(L.T("toast_doctor_done"));
         };
         _app.AddAction(doctorAction);
 
@@ -201,6 +336,7 @@ internal sealed class AdwaitaMainWindow
         var quitAction = Gio.SimpleAction.New("quit", null);
         quitAction.OnActivate += (_, _) =>
         {
+            ForceQuit = true;
             _onShutdownRequested();
             _app.Quit();
         };
@@ -209,6 +345,7 @@ internal sealed class AdwaitaMainWindow
     }
 
     private Adw.PreferencesPage BuildControllersPage(
+        out Adw.PreferencesGroup outputGroup,
         out Adw.ComboRow globalOutputRow,
         out Adw.ActionRow bridgeStatusRow,
         out Adw.StatusPage emptyStatePage,
@@ -217,13 +354,13 @@ internal sealed class AdwaitaMainWindow
     {
         var page = Adw.PreferencesPage.New();
 
-        var outputGroup = Adw.PreferencesGroup.New();
-        outputGroup.SetTitle("Virtual Controller Output");
-        outputGroup.SetDescription("Default emulated controller personality for all Switch controllers. Override individually below.");
+        outputGroup = Adw.PreferencesGroup.New();
+        outputGroup.SetTitle(EscapeMarkup(L.T("section_output")));
+        outputGroup.SetDescription(L.T("section_output_desc"));
 
         globalOutputRow = Adw.ComboRow.New();
-        globalOutputRow.SetTitle("Default Output Mode");
-        globalOutputRow.SetModel(Gtk.StringList.New(GlobalOutputModes.Select(m => m.Label).ToArray()));
+        globalOutputRow.SetTitle(L.T("label_default_output"));
+        globalOutputRow.SetModel(Gtk.StringList.New(GlobalOutputModes.Select(m => L.T(m.Key)).ToArray()));
         var comboRef = globalOutputRow;
         globalOutputRow.OnNotify += (sender, args) =>
         {
@@ -243,22 +380,22 @@ internal sealed class AdwaitaMainWindow
         outputGroup.Add(globalOutputRow);
 
         bridgeStatusRow = Adw.ActionRow.New();
-        bridgeStatusRow.SetTitle("Bridge Status");
-        bridgeStatusRow.SetSubtitle("Starting...");
+        bridgeStatusRow.SetTitle(L.T("label_bridge_status"));
+        bridgeStatusRow.SetSubtitle(L.T("label_starting"));
         outputGroup.Add(bridgeStatusRow);
 
         page.Add(outputGroup);
 
         connectedGroup = Adw.PreferencesGroup.New();
-        connectedGroup.SetTitle("Connected Controllers");
-        connectedGroup.SetDescription("0 connected");
+        connectedGroup.SetTitle(EscapeMarkup(L.T("label_connected")));
+        connectedGroup.SetDescription(ControllerDisplayItem.FormatPlayerCount(0, 0));
         connectedGroup.SetVisible(false);
         page.Add(connectedGroup);
 
         emptyStatePage = Adw.StatusPage.New();
         emptyStatePage.SetIconName("input-gaming-symbolic");
-        emptyStatePage.SetTitle("No Switch Controllers Connected");
-        emptyStatePage.SetDescription("Plug in a Pro Controller 1/2, Joy-Con 1/2, or NSO GameCube over USB-C,\nor click Pair Switch 2 while holding SYNC.");
+        emptyStatePage.SetTitle(L.T("empty_title"));
+        emptyStatePage.SetDescription(L.T("empty_desc"));
         emptyGroup = Adw.PreferencesGroup.New();
         emptyGroup.Add(emptyStatePage);
         page.Add(emptyGroup);
@@ -266,35 +403,89 @@ internal sealed class AdwaitaMainWindow
         return page;
     }
 
-    private Adw.PreferencesPage BuildSettingsPage(out Adw.ComboRow gyroModeRow)
+    private Adw.PreferencesPage BuildSettingsPage(
+        out Adw.PreferencesGroup generalGroup,
+        out Adw.ComboRow languageRow,
+        out Adw.ComboRow closeBehaviorRow,
+        out Adw.PreferencesGroup virtualGroup,
+        out Adw.PreferencesGroup layoutGroup,
+        out Adw.PreferencesGroup audioGroup,
+        out Adw.PreferencesGroup gyroGroup,
+        out Adw.ComboRow gyroModeRow,
+        out Adw.ComboRow gyroTargetRow,
+        out Adw.PreferencesGroup diagGroup,
+        out Adw.ActionRow rulesActionRow,
+        out Gtk.Button rulesUpdateBtn,
+        out Adw.ActionRow doctorActionRow,
+        out Gtk.Button doctorSettingsBtn)
     {
         var page = Adw.PreferencesPage.New();
 
-        var virtualGroup = Adw.PreferencesGroup.New();
-        virtualGroup.SetTitle("Virtual Controller &amp; Haptics");
-        virtualGroup.Add(CreateSwitchRow("UseHidHide", "Hide physical device (EVIOCGRAB)", "Prevents games from seeing double inputs from the raw Switch node"));
-        virtualGroup.Add(CreateSwitchRow("MotionServer", "DSU motion server (:26760)", "Streams gyro and accelerometer data to emulators via Cemuhook UDP"));
-        virtualGroup.Add(CreateSwitchRow("EnableRumble", "Enable rumble / force feedback", "Forwards game vibration effects to physical controllers"));
+        generalGroup = Adw.PreferencesGroup.New();
+        generalGroup.SetTitle(EscapeMarkup(L.T("set_group_general")));
+
+        languageRow = Adw.ComboRow.New();
+        languageRow.SetTitle(L.T("set_language"));
+        languageRow.SetSubtitle(L.T("set_language_sub"));
+        languageRow.SetModel(Gtk.StringList.New(L.SupportedLanguages.Select(l => l.NativeName).ToArray()));
+        var langRef = languageRow;
+        languageRow.OnNotify += (sender, args) =>
+        {
+            if (args.Pspec.GetName() != "selected" || _loadingConfig || _shuttingDown) return;
+            var idx = (int)langRef.GetSelected();
+            if (idx >= 0 && idx < L.SupportedLanguages.Count)
+            {
+                var code = L.SupportedLanguages[idx].Code;
+                L.SetLanguage(code);
+                _ = _session.SetConfigAsync("Language", code);
+            }
+        };
+        generalGroup.Add(languageRow);
+
+        closeBehaviorRow = Adw.ComboRow.New();
+        closeBehaviorRow.SetTitle(L.T("set_close_behavior"));
+        closeBehaviorRow.SetSubtitle(L.T("set_close_behavior_sub"));
+        closeBehaviorRow.SetModel(Gtk.StringList.New(CloseBehaviorOptions.Select(o => L.T(o.Key)).ToArray()));
+        var closeRef = closeBehaviorRow;
+        closeBehaviorRow.OnNotify += (sender, args) =>
+        {
+            if (args.Pspec.GetName() != "selected" || _loadingConfig || _shuttingDown) return;
+            var idx = (int)closeRef.GetSelected();
+            if (idx >= 0 && idx < CloseBehaviorOptions.Length)
+            {
+                _configuredCloseBehavior = CloseBehaviorOptions[idx].Value;
+                _ = _session.SetConfigAsync("CloseBehavior", _configuredCloseBehavior);
+            }
+        };
+        generalGroup.Add(closeBehaviorRow);
+        page.Add(generalGroup);
+
+        virtualGroup = Adw.PreferencesGroup.New();
+        virtualGroup.SetTitle(EscapeMarkup(L.T("set_group_virtual")));
+        virtualGroup.Add(CreateSwitchRow("UseHidHide", "set_hide_phys", "set_hide_phys_sub"));
+        virtualGroup.Add(CreateSwitchRow("MotionServer", "set_motion", "set_motion_sub"));
+        virtualGroup.Add(CreateSwitchRow("EnableRumble", "set_rumble", "set_rumble_sub"));
         page.Add(virtualGroup);
 
-        var layoutGroup = Adw.PreferencesGroup.New();
-        layoutGroup.SetTitle("Button Layout");
-        layoutGroup.Add(CreateSwitchRow("SwapAB", "Swap A / B (Xbox layout)", "Maps Nintendo right/bottom face buttons to Xbox positions"));
-        layoutGroup.Add(CreateSwitchRow("SwapXY", "Swap X / Y (Xbox layout)", "Maps Nintendo top/left face buttons to Xbox positions"));
+        layoutGroup = Adw.PreferencesGroup.New();
+        layoutGroup.SetTitle(EscapeMarkup(L.T("set_group_layout")));
+        layoutGroup.Add(CreateSwitchRow("SwapAB", "set_swap_ab", "set_swap_ab_sub"));
+        layoutGroup.Add(CreateSwitchRow("SwapXY", "set_swap_xy", "set_swap_xy_sub"));
         page.Add(layoutGroup);
 
-        var audioGroup = Adw.PreferencesGroup.New();
-        audioGroup.SetTitle("Switch 2 Pro Controller Audio");
-        audioGroup.Add(CreateSwitchRow("EnablePro2Audio", "3.5mm headset output (PipeWire / BLE)", "Routes system audio to the Pro Controller 2 headphone jack"));
-        audioGroup.Add(CreateSwitchRow("EnablePro2UsbMic", "USB-C TRRS mic management", "Exposes the headset microphone when connected via USB-C"));
-        audioGroup.Add(CreateSwitchRow("AutoSwitchPro2UsbMic", "Auto-switch default mic on plug", "Selects the Pro Controller 2 headset mic automatically"));
+        audioGroup = Adw.PreferencesGroup.New();
+        audioGroup.SetTitle(EscapeMarkup(L.T("set_group_audio")));
+        audioGroup.Add(CreateSwitchRow("EnablePro2Audio", "set_pro2_audio", "set_pro2_audio_sub"));
+        audioGroup.Add(CreateSwitchRow("Pro2AudioMirror", "set_pro2_mirror", "set_pro2_mirror_sub"));
+        audioGroup.Add(CreateSwitchRow("EnablePro2UsbMic", "set_pro2_mic", "set_pro2_mic_sub"));
+        audioGroup.Add(CreateSwitchRow("AutoSwitchPro2UsbMic", "set_auto_mic", "set_auto_mic_sub"));
         page.Add(audioGroup);
 
-        var gyroGroup = Adw.PreferencesGroup.New();
-        gyroGroup.SetTitle("Gyro Mapping");
+        gyroGroup = Adw.PreferencesGroup.New();
+        gyroGroup.SetTitle(EscapeMarkup(L.T("set_group_gyro")));
         gyroModeRow = Adw.ComboRow.New();
-        gyroModeRow.SetTitle("Gyro to Mouse / Stick");
-        gyroModeRow.SetModel(Gtk.StringList.New(GyroModes.Select(g => g.Label).ToArray()));
+        gyroModeRow.SetTitle(L.T("set_gyro_mode"));
+        gyroModeRow.SetModel(Gtk.StringList.New(GyroModes.Select(g => L.T(g.Key)).ToArray()));
         var gyroRef = gyroModeRow;
         gyroModeRow.OnNotify += (sender, args) =>
         {
@@ -307,54 +498,74 @@ internal sealed class AdwaitaMainWindow
             }
         };
         gyroGroup.Add(gyroModeRow);
+
+        gyroTargetRow = Adw.ComboRow.New();
+        gyroTargetRow.SetTitle(L.T("set_gyro_target"));
+        gyroTargetRow.SetSubtitle(L.T("set_gyro_target_sub"));
+        gyroTargetRow.SetModel(Gtk.StringList.New([L.T("set_gyro_all")]));
+        var targetRef = gyroTargetRow;
+        gyroTargetRow.OnNotify += (sender, args) =>
+        {
+            if (args.Pspec.GetName() != "selected" || _loadingConfig || _shuttingDown) return;
+            var idx = (int)targetRef.GetSelected();
+            if (idx >= 0 && idx < _gyroTargetValues.Count)
+            {
+                _configuredGyroTarget = _gyroTargetValues[idx];
+                _ = _session.SetConfigAsync("GyroTarget", _configuredGyroTarget);
+            }
+        };
+        gyroGroup.Add(gyroTargetRow);
         page.Add(gyroGroup);
 
-        var diagGroup = Adw.PreferencesGroup.New();
-        diagGroup.SetTitle("System Diagnostics");
+        diagGroup = Adw.PreferencesGroup.New();
+        diagGroup.SetTitle(EscapeMarkup(L.T("set_group_diag")));
 
-        var rulesRow = Adw.ActionRow.New();
-        rulesRow.SetTitle("System Rules (udev)");
-        rulesRow.SetSubtitle("Permissions for /dev/uinput and /dev/uhid virtual controllers");
-        var updateBtn = Gtk.Button.NewWithLabel("Update Rules");
-        updateBtn.SetValign(Gtk.Align.Center);
-        updateBtn.OnClicked += (_, _) => _ = TriggerUpdateRulesAsync();
-        rulesRow.AddSuffix(updateBtn);
-        diagGroup.Add(rulesRow);
+        rulesActionRow = Adw.ActionRow.New();
+        rulesActionRow.SetTitle(L.T("set_udev_rules"));
+        rulesActionRow.SetSubtitle(L.T("set_udev_rules_sub"));
+        rulesUpdateBtn = Gtk.Button.NewWithLabel(L.T("btn_update_rules"));
+        rulesUpdateBtn.SetValign(Gtk.Align.Center);
+        rulesUpdateBtn.OnClicked += (_, _) => _ = TriggerUpdateRulesAsync();
+        rulesActionRow.AddSuffix(rulesUpdateBtn);
+        diagGroup.Add(rulesActionRow);
 
-        var doctorRow = Adw.ActionRow.New();
-        doctorRow.SetTitle("Linux Doctor");
-        doctorRow.SetSubtitle("Verify udev rules, native libraries, and Bluetooth adapter status");
-        var doctorBtn = Gtk.Button.NewWithLabel("Run Doctor");
-        doctorBtn.SetValign(Gtk.Align.Center);
-        doctorBtn.OnClicked += (_, _) =>
+        doctorActionRow = Adw.ActionRow.New();
+        doctorActionRow.SetTitle(L.T("set_doctor_title"));
+        doctorActionRow.SetSubtitle(L.T("set_doctor_sub"));
+        doctorSettingsBtn = Gtk.Button.NewWithLabel(L.T("btn_doctor"));
+        doctorSettingsBtn.SetValign(Gtk.Align.Center);
+        doctorSettingsBtn.OnClicked += (_, _) =>
         {
             _viewStack.SetVisibleChildName("logs");
             _session.RunDoctor();
-            ShowToast("Doctor check completed — see Logs");
+            ShowToast(L.T("toast_doctor_done"));
         };
-        doctorRow.AddSuffix(doctorBtn);
-        diagGroup.Add(doctorRow);
+        doctorActionRow.AddSuffix(doctorSettingsBtn);
+        diagGroup.Add(doctorActionRow);
 
         page.Add(diagGroup);
         return page;
     }
 
-    private Adw.SwitchRow CreateSwitchRow(string configKey, string title, string subtitle)
+    private Adw.SwitchRow CreateSwitchRow(string configKey, string titleKey, string subtitleKey)
     {
         var row = Adw.SwitchRow.New();
-        row.SetTitle(title);
-        row.SetSubtitle(subtitle);
+        row.SetTitle(L.T(titleKey));
+        row.SetSubtitle(L.T(subtitleKey));
         row.OnNotify += (sender, args) =>
         {
             if (args.Pspec.GetName() != "active" || _loadingConfig || _shuttingDown) return;
             var val = row.GetActive() ? "true" : "false";
             _ = _session.SetConfigAsync(configKey, val);
         };
-        _switchRows[configKey] = row;
+        _switchRows[configKey] = (row, titleKey, subtitleKey);
         return row;
     }
 
     private Gtk.Widget BuildLogsPage(
+        out Gtk.Label titleLabel,
+        out Gtk.Button doctorBtn,
+        out Gtk.Button copyBtn,
         out Gtk.TextView textView,
         out Gtk.TextBuffer buffer,
         out Gtk.ScrolledWindow scrolled)
@@ -366,26 +577,26 @@ internal sealed class AdwaitaMainWindow
         box.SetMarginEnd(16);
 
         var headerRow = Gtk.Box.New(Gtk.Orientation.Horizontal, 8);
-        var title = Gtk.Label.New("Activity Log");
-        title.AddCssClass("title-4");
-        title.SetHalign(Gtk.Align.Start);
-        title.SetHexpand(true);
-        headerRow.Append(title);
+        titleLabel = Gtk.Label.New(L.T("tab_logs"));
+        titleLabel.AddCssClass("title-4");
+        titleLabel.SetHalign(Gtk.Align.Start);
+        titleLabel.SetHexpand(true);
+        headerRow.Append(titleLabel);
 
-        var doctorBtn = Gtk.Button.NewWithLabel("Run Doctor");
+        doctorBtn = Gtk.Button.NewWithLabel(L.T("btn_doctor"));
         doctorBtn.OnClicked += (_, _) =>
         {
             _session.RunDoctor();
-            ShowToast("Doctor check completed");
+            ShowToast(L.T("toast_doctor_done"));
         };
         headerRow.Append(doctorBtn);
 
-        var copyBtn = Gtk.Button.NewWithLabel("Copy Logs");
+        copyBtn = Gtk.Button.NewWithLabel(L.T("btn_copy_logs"));
         copyBtn.OnClicked += (_, _) =>
         {
             var clipboard = Gdk.Display.GetDefault()?.GetClipboard();
             clipboard?.SetText(_session.LogsText);
-            ShowToast("Logs copied to clipboard");
+            ShowToast(L.T("toast_logs_copied"));
         };
         headerRow.Append(copyBtn);
         box.Append(headerRow);
@@ -480,10 +691,24 @@ internal sealed class AdwaitaMainWindow
                     }
                 }
 
-                foreach (var (key, row) in _switchRows)
+                foreach (var (key, entry) in _switchRows)
                 {
-                    row.SetActive(IsTrue(key));
+                    entry.Row.SetActive(IsTrue(key));
                 }
+
+                var langCode = cfg.TryGetValue("Language", out var lc) && !string.IsNullOrWhiteSpace(lc) ? lc : "auto";
+                L.SetLanguage(langCode);
+                for (var i = 0; i < L.SupportedLanguages.Count; i++)
+                {
+                    if (string.Equals(L.SupportedLanguages[i].Code, langCode, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _languageRow.SetSelected((uint)i);
+                        break;
+                    }
+                }
+
+                _configuredCloseBehavior = cfg.TryGetValue("CloseBehavior", out var cb) && !string.IsNullOrWhiteSpace(cb) ? cb : "ask";
+                SyncCloseBehaviorCombo();
 
                 var gyro = cfg.TryGetValue("GyroToJoyOrMouse", out var gv) ? gv : "none";
                 for (var i = 0; i < GyroModes.Length; i++)
@@ -494,12 +719,123 @@ internal sealed class AdwaitaMainWindow
                         break;
                     }
                 }
+
+                _configuredGyroTarget = cfg.TryGetValue("GyroTarget", out var gt) && !string.IsNullOrWhiteSpace(gt) ? gt : "all";
+                _lastGyroTargetSig = string.Empty;
+                if (_session.LastStatus != null)
+                {
+                    RefreshGyroTargetOptions(_session.LastStatus.Controllers);
+                }
             }
             finally
             {
                 _loadingConfig = false;
             }
         });
+    }
+
+    private void SyncCloseBehaviorCombo()
+    {
+        var prev = _loadingConfig;
+        _loadingConfig = true;
+        try
+        {
+            for (var i = 0; i < CloseBehaviorOptions.Length; i++)
+            {
+                if (string.Equals(CloseBehaviorOptions[i].Value, _configuredCloseBehavior, StringComparison.OrdinalIgnoreCase))
+                {
+                    _closeBehaviorRow.SetSelected((uint)i);
+                    break;
+                }
+            }
+        }
+        finally
+        {
+            _loadingConfig = prev;
+        }
+    }
+
+    private void ApplyTranslations()
+    {
+        if (_shuttingDown) return;
+        var prev = _loadingConfig;
+        _loadingConfig = true;
+        try
+        {
+            _pairButton.SetLabel(_pairing ? L.T("btn_pair_scanning") : L.T("btn_pair"));
+            _pairButton.SetTooltipText(L.T("tray_pair"));
+            _menuButton.SetTooltipText(L.T("menu_main"));
+            _menuButton.SetMenuModel(BuildPrimaryMenu());
+
+            _rulesBanner.SetTitle(L.T("rules_banner_title"));
+            _rulesBanner.SetButtonLabel(L.T("btn_update_rules"));
+
+            _controllersStackPage.SetTitle(L.T("tab_controllers"));
+            _settingsStackPage.SetTitle(L.T("tab_settings"));
+            _logsStackPage.SetTitle(L.T("tab_logs"));
+
+            _outputGroup.SetTitle(EscapeMarkup(L.T("section_output")));
+            _outputGroup.SetDescription(L.T("section_output_desc"));
+            _globalOutputRow.SetTitle(L.T("label_default_output"));
+            var outSel = _globalOutputRow.GetSelected();
+            _globalOutputRow.SetModel(Gtk.StringList.New(GlobalOutputModes.Select(m => L.T(m.Key)).ToArray()));
+            _globalOutputRow.SetSelected(outSel);
+            _bridgeStatusRow.SetTitle(L.T("label_bridge_status"));
+            _connectedGroup.SetTitle(EscapeMarkup(L.T("label_connected")));
+            _emptyStatePage.SetTitle(L.T("empty_title"));
+            _emptyStatePage.SetDescription(L.T("empty_desc"));
+
+            _generalGroup.SetTitle(EscapeMarkup(L.T("set_group_general")));
+            _languageRow.SetTitle(L.T("set_language"));
+            _languageRow.SetSubtitle(L.T("set_language_sub"));
+            _closeBehaviorRow.SetTitle(L.T("set_close_behavior"));
+            _closeBehaviorRow.SetSubtitle(L.T("set_close_behavior_sub"));
+            var closeSel = _closeBehaviorRow.GetSelected();
+            _closeBehaviorRow.SetModel(Gtk.StringList.New(CloseBehaviorOptions.Select(o => L.T(o.Key)).ToArray()));
+            _closeBehaviorRow.SetSelected(closeSel);
+
+            _virtualGroup.SetTitle(EscapeMarkup(L.T("set_group_virtual")));
+            _layoutGroup.SetTitle(EscapeMarkup(L.T("set_group_layout")));
+            _audioGroup.SetTitle(EscapeMarkup(L.T("set_group_audio")));
+            _gyroGroup.SetTitle(EscapeMarkup(L.T("set_group_gyro")));
+            _diagGroup.SetTitle(EscapeMarkup(L.T("set_group_diag")));
+
+            foreach (var (_, entry) in _switchRows)
+            {
+                entry.Row.SetTitle(L.T(entry.TitleKey));
+                entry.Row.SetSubtitle(L.T(entry.SubKey));
+            }
+
+            _gyroModeRow.SetTitle(L.T("set_gyro_mode"));
+            var gyroSel = _gyroModeRow.GetSelected();
+            _gyroModeRow.SetModel(Gtk.StringList.New(GyroModes.Select(g => L.T(g.Key)).ToArray()));
+            _gyroModeRow.SetSelected(gyroSel);
+
+            _gyroTargetRow.SetTitle(L.T("set_gyro_target"));
+            _gyroTargetRow.SetSubtitle(L.T("set_gyro_target_sub"));
+
+            _rulesActionRow.SetTitle(L.T("set_udev_rules"));
+            _rulesActionRow.SetSubtitle(L.T("set_udev_rules_sub"));
+            _rulesUpdateBtn.SetLabel(L.T("btn_update_rules"));
+            _doctorActionRow.SetTitle(L.T("set_doctor_title"));
+            _doctorActionRow.SetSubtitle(L.T("set_doctor_sub"));
+            _doctorSettingsBtn.SetLabel(L.T("btn_doctor"));
+
+            _logsTitleLabel.SetText(L.T("tab_logs"));
+            _logsDoctorBtn.SetLabel(L.T("btn_doctor"));
+            _logsCopyBtn.SetLabel(L.T("btn_copy_logs"));
+
+            _lastGyroTargetSig = string.Empty;
+            _lastCardsSignature = string.Empty;
+            if (_session.LastStatus != null)
+            {
+                RenderStatus(_session.LastStatus);
+            }
+        }
+        finally
+        {
+            _loadingConfig = prev;
+        }
     }
 
     private void RenderStatus(EngineStatusSnapshot status)
@@ -516,14 +852,17 @@ internal sealed class AdwaitaMainWindow
             _rulesBanner.SetTitle(status.SystemRulesSummary);
         }
 
+        var groups = ControllerDisplayGroup.Group(status.Controllers);
         var count = status.Controllers.Count;
-        var hasControllers = count > 0;
+        var hasControllers = groups.Count > 0;
         _connectedGroup.SetVisible(hasControllers);
-        _connectedGroup.SetDescription(count == 1 ? "1 connected" : $"{count} connected");
+        _connectedGroup.SetDescription(ControllerDisplayItem.FormatPlayerCount(groups.Count, count));
         _emptyGroup.SetVisible(!hasControllers);
 
+        RefreshGyroTargetOptions(status.Controllers);
+
         var sig = string.Join("|", status.Controllers.Select(c =>
-            $"{c.Path}:{c.PadId}:{c.Name}:{c.Transport}:{c.Battery}:{c.Charging}:{c.IsJoined}:{c.HeadsetConnected}:{c.EffectiveOutputMode}:{c.OutputModeOverride ?? ""}"));
+            $"{c.Path}:{c.PlayerNumber}:{c.PadId}:{c.Name}:{c.Transport}:{c.Battery}:{c.BatteryPercent}:{c.Charging}:{c.IsJoined}:{c.JoinedWith ?? ""}:{c.HeadsetConnected}:{c.EffectiveOutputMode}:{c.OutputModeOverride ?? ""}:{c.BodyColorHex}:{c.AccentColorHex}"));
         if (sig == _lastCardsSignature)
         {
             return;
@@ -539,9 +878,9 @@ internal sealed class AdwaitaMainWindow
             }
             _controllerRows.Clear();
 
-            foreach (var c in status.Controllers)
+            foreach (var item in groups)
             {
-                var row = BuildControllerRow(c);
+                var row = BuildControllerRow(item);
                 _connectedGroup.Add(row);
                 _controllerRows.Add(row);
             }
@@ -552,23 +891,68 @@ internal sealed class AdwaitaMainWindow
         }
     }
 
-    private Adw.ExpanderRow BuildControllerRow(ControllerSnapshot c)
+    private void RefreshGyroTargetOptions(IReadOnlyList<ControllerSnapshot> controllers)
     {
+        var sig = $"{_configuredGyroTarget}|" + string.Join(",", controllers.Select(c => $"{c.SerialOrMac}:{c.PlayerNumber}:{c.Name}"));
+        if (sig == _lastGyroTargetSig)
+        {
+            return;
+        }
+        _lastGyroTargetSig = sig;
+
+        var prevLoading = _loadingConfig;
+        _loadingConfig = true;
+        try
+        {
+            var labels = new List<string> { L.T("set_gyro_all") };
+            _gyroTargetValues.Clear();
+            _gyroTargetValues.Add("all");
+
+            uint selIdx = 0;
+            foreach (var c in controllers.OrderBy(x => x.PlayerNumber).ThenBy(x => x.PadId))
+            {
+                labels.Add($"P{c.PlayerNumber} · {c.Name} ({c.SerialOrMac})");
+                _gyroTargetValues.Add(c.SerialOrMac);
+                if (string.Equals(c.SerialOrMac, _configuredGyroTarget, StringComparison.OrdinalIgnoreCase))
+                {
+                    selIdx = (uint)(_gyroTargetValues.Count - 1);
+                }
+            }
+
+            _gyroTargetRow.SetModel(Gtk.StringList.New(labels.ToArray()));
+            _gyroTargetRow.SetSelected(selIdx);
+        }
+        finally
+        {
+            _loadingConfig = prevLoading;
+        }
+    }
+
+    private Adw.ExpanderRow BuildControllerRow(ControllerDisplayItem item)
+    {
+        var c = item.Primary;
         var expander = Adw.ExpanderRow.New();
-        expander.SetTitle($"P{c.PadId + 1} · {c.Name}");
+        expander.SetTitle($"P{item.PlayerNumber} · {item.Title}");
 
-        var batteryText = c.Charging ? $"{c.Battery} (Charging)" : c.Battery;
-        var extras = new List<string> { c.Transport, batteryText, c.SerialOrMac };
-        if (c.IsJoined) extras.Add("Joined");
-        if (c.HeadsetConnected) extras.Add("3.5mm Headset");
+        var extras = new List<string> { c.Transport, item.BatterySummary };
+        if (!item.IsPair) extras.Add(c.SerialOrMac);
+        if (c.HeadsetConnected || (item.Secondary?.HeadsetConnected ?? false)) extras.Add(L.T("label_headset"));
         expander.SetSubtitle(string.Join(" · ", extras));
-        expander.SetExpanded(true);
 
-        var icon = LoadControllerTexture(c);
+        var expandedKey = c.Path;
+        expander.SetExpanded(_expandedKeys.Contains(expandedKey));
+        expander.OnNotify += (_, args) =>
+        {
+            if (args.Pspec.GetName() != "expanded" || _buildingCards || _shuttingDown) return;
+            if (expander.GetExpanded()) _expandedKeys.Add(expandedKey);
+            else _expandedKeys.Remove(expandedKey);
+        };
+
+        var icon = LoadControllerTexture(item);
         if (icon != null)
         {
             var img = Gtk.Image.NewFromPaintable(icon);
-            img.SetPixelSize(40);
+            img.SetPixelSize(item.IsPair ? 48 : 40);
             img.SetValign(Gtk.Align.Center);
             expander.AddPrefix(img);
         }
@@ -580,15 +964,22 @@ internal sealed class AdwaitaMainWindow
         modeBadge.SetMarginEnd(4);
         expander.AddSuffix(modeBadge);
 
-        var locateBtn = Gtk.Button.NewWithLabel("Locate");
+        var locateBtn = Gtk.Button.NewWithLabel(L.T("btn_locate"));
         locateBtn.AddCssClass("flat");
         locateBtn.SetValign(Gtk.Align.Center);
-        locateBtn.OnClicked += (_, _) => _ = _session.RunActionAsync("locate", c.Path);
+        locateBtn.OnClicked += (_, _) =>
+        {
+            _ = _session.RunActionAsync("locate", c.Path);
+            if (item.Secondary != null)
+            {
+                _ = _session.RunActionAsync("locate", item.Secondary.Path);
+            }
+        };
         expander.AddSuffix(locateBtn);
 
         if (c.IsJoycon)
         {
-            var joinBtn = Gtk.Button.NewWithLabel(c.IsJoined ? "Split" : "Join");
+            var joinBtn = Gtk.Button.NewWithLabel(item.IsPair || c.IsJoined ? L.T("btn_split") : L.T("btn_join"));
             joinBtn.AddCssClass("flat");
             joinBtn.SetValign(Gtk.Align.Center);
             joinBtn.OnClicked += (_, _) => _ = _session.RunActionAsync("join", c.Path);
@@ -597,18 +988,25 @@ internal sealed class AdwaitaMainWindow
 
         var dcBtn = Gtk.Button.NewFromIconName("window-close-symbolic");
         dcBtn.AddCssClass("flat");
-        dcBtn.SetTooltipText("Disconnect controller");
+        dcBtn.SetTooltipText(L.T("btn_disconnect"));
         dcBtn.SetValign(Gtk.Align.Center);
-        dcBtn.OnClicked += (_, _) => _ = _session.RunActionAsync("disconnect", c.Path);
+        dcBtn.OnClicked += (_, _) =>
+        {
+            _ = _session.RunActionAsync("disconnect", c.Path);
+            if (item.Secondary != null)
+            {
+                _ = _session.RunActionAsync("disconnect", item.Secondary.Path);
+            }
+        };
         expander.AddSuffix(dcBtn);
 
         var modeRow = Adw.ComboRow.New();
-        modeRow.SetTitle(c.IsJoined ? "Pair Output Mode" : "Output Mode");
-        if (c.IsJoined)
+        modeRow.SetTitle(item.IsPair ? L.T("label_pair_mode") : L.T("label_output_mode"));
+        if (item.IsPair)
         {
-            modeRow.SetSubtitle("Joined Joy-Con halves share one unified virtual controller.");
+            modeRow.SetSubtitle(L.T("label_pair_mode_sub"));
         }
-        modeRow.SetModel(Gtk.StringList.New(PerControllerOutputModes.Select(m => m.Label).ToArray()));
+        modeRow.SetModel(Gtk.StringList.New(PerControllerOutputModes.Select(m => L.T(m.Key)).ToArray()));
 
         var selectedTag = string.IsNullOrWhiteSpace(c.OutputModeOverride) ? "default" : c.OutputModeOverride.ToLowerInvariant();
         uint selIdx = 0;
@@ -639,63 +1037,71 @@ internal sealed class AdwaitaMainWindow
         };
 
         expander.AddRow(modeRow);
+
+        if (item.IsPair && item.Secondary != null)
+        {
+            expander.AddRow(BuildHalfDetailRow(L.T("label_left_half"), item.Primary, L.T("btn_locate_l")));
+            expander.AddRow(BuildHalfDetailRow(L.T("label_right_half"), item.Secondary, L.T("btn_locate_r")));
+        }
+
         return expander;
+    }
+
+    private Adw.ActionRow BuildHalfDetailRow(string title, ControllerSnapshot half, string locateLabel)
+    {
+        var row = Adw.ActionRow.New();
+        row.SetTitle(title);
+        var bat = ControllerDisplayItem.FormatBattery(half);
+        row.SetSubtitle($"{half.Transport} · {bat} · {half.SerialOrMac}");
+        var btn = Gtk.Button.NewWithLabel(locateLabel);
+        btn.AddCssClass("flat");
+        btn.SetValign(Gtk.Align.Center);
+        var p = half.Path;
+        btn.OnClicked += (_, _) => _ = _session.RunActionAsync("locate", p);
+        row.AddSuffix(btn);
+        return row;
     }
 
     private static string FormatModeChip(string mode, bool isOverride)
     {
-        var label = mode.ToLowerInvariant() switch
-        {
-            "switchpro" => "Switch Pro",
-            "dualsense" => "DualSense",
-            "ds4" => "DS4",
-            "none" => "DSU Only",
-            _ => "X360"
-        };
+        var label = L.ModeShortLabel(mode);
         return isOverride ? $"{label}*" : label;
     }
 
-    private Gdk.Texture? LoadControllerTexture(ControllerSnapshot c)
+    private Gdk.Texture? LoadControllerTexture(ControllerDisplayItem item)
     {
-        var stem = c.Type switch
-        {
-            "Pro" or "Pro2" or "GameCubeNSO" => "pro",
-            "JoyconLeft" or "Joycon2Left" => "jc_left",
-            "JoyconRight" or "Joycon2Right" => "jc_right",
-            "SNES" => "snes",
-            "NES" => "nes",
-            "N64" => "n64",
-            "FamicomI" => "famicom_i",
-            "FamicomII" => "famicom_ii",
-            _ => "pro"
-        };
-        if (c.Charging) stem += "_charging";
+        var l = item.Primary;
+        var r = item.Secondary;
+        var cacheKey = r != null
+            ? $"pair:{l.Type}:{l.BodyColorHex}:{l.ButtonColorHex}:{l.AccentColorHex}:{l.Charging}|{r.Type}:{r.BodyColorHex}:{r.ButtonColorHex}:{r.AccentColorHex}:{r.Charging}"
+            : $"single:{l.Type}:{l.BodyColorHex}:{l.ButtonColorHex}:{l.AccentColorHex}:{l.Charging}";
 
-        if (_iconCache.TryGetValue(stem, out var cached))
+        if (_iconCache.TryGetValue(cacheKey, out var cached))
         {
             return cached;
         }
 
         try
         {
-            var asm = Assembly.GetExecutingAssembly();
-            using var stream = asm.GetManifestResourceStream($"BetterJoy.App.Icons.{stem}.png");
-            if (stream == null)
-            {
-                _iconCache[stem] = null;
-                return null;
-            }
+            var width = r != null ? 56 : 48;
+            const int height = 48;
+            var rgba = r != null
+                ? ControllerIconRenderer.RenderJoinedPairRgba(
+                    l.Type, l.BodyColorHex, l.ButtonColorHex, l.AccentColorHex, l.Charging,
+                    r.Type, r.BodyColorHex, r.ButtonColorHex, r.AccentColorHex, r.Charging,
+                    width, height)
+                : ControllerIconRenderer.RenderSingleRgba(
+                    l.Type, l.BodyColorHex, l.ButtonColorHex, l.AccentColorHex, l.Charging,
+                    width, height);
 
-            using var ms = new MemoryStream();
-            stream.CopyTo(ms);
-            using var bytes = GLib.Bytes.New(ms.ToArray());
-            var texture = Gdk.Texture.NewFromBytes(bytes);
-            _iconCache[stem] = texture;
+            using var bytes = GLib.Bytes.New(rgba);
+            var texture = Gdk.MemoryTexture.New(width, height, Gdk.MemoryFormat.R8g8b8a8, bytes, (nuint)(width * 4));
+            _iconCache[cacheKey] = texture;
             return texture;
         }
         catch
         {
-            _iconCache[stem] = null;
+            _iconCache[cacheKey] = null;
             return null;
         }
     }
@@ -707,7 +1113,7 @@ internal sealed class AdwaitaMainWindow
         PostToMain(() =>
         {
             _pairButton.SetSensitive(false);
-            _pairButton.SetLabel("Scanning (hold SYNC)...");
+            _pairButton.SetLabel(L.T("btn_pair_scanning"));
         });
 
         try
@@ -716,8 +1122,8 @@ internal sealed class AdwaitaMainWindow
             PostToMain(() =>
             {
                 ShowToast(string.IsNullOrEmpty(paired)
-                    ? "No Switch 2 controller paired within 15s"
-                    : $"Paired: {paired}");
+                    ? L.T("toast_no_pair")
+                    : L.F("toast_paired", paired));
             });
         }
         catch (Exception ex)
@@ -730,20 +1136,20 @@ internal sealed class AdwaitaMainWindow
             PostToMain(() =>
             {
                 _pairButton.SetSensitive(true);
-                _pairButton.SetLabel("Pair Switch 2");
+                _pairButton.SetLabel(L.T("btn_pair"));
             });
         }
     }
 
     private async Task TriggerUpdateRulesAsync()
     {
-        PostToMain(() => _rulesBanner.SetButtonLabel("Updating..."));
+        PostToMain(() => _rulesBanner.SetButtonLabel(L.T("btn_updating")));
         var (ok, message) = await _session.UpdateSystemRulesAsync().ConfigureAwait(false);
         PostToMain(() =>
         {
-            _rulesBanner.SetButtonLabel("Update System Rules");
+            _rulesBanner.SetButtonLabel(L.T("btn_update_rules"));
             _lastCardsSignature = string.Empty;
-            ShowToast(ok ? "System rules updated" : message);
+            ShowToast(ok ? L.T("toast_rules_updated") : message);
         });
     }
 
@@ -754,7 +1160,7 @@ internal sealed class AdwaitaMainWindow
         about.SetApplicationIcon("betterjoy");
         about.SetVersion(_session.LastStatus?.Version ?? "v9.0.0-rc.1");
         about.SetDeveloperName("BetterJoy2 Contributors");
-        about.SetComments("Nintendo Switch 1 & Switch 2 controller bridge for Linux and Windows.\nSupports Xbox 360, Switch Pro (Native), DualSense, DualShock 4, DSU motion, and Pro 2 audio.");
+        about.SetComments(L.T("about_comments"));
         about.SetWebsite("https://github.com/undecimer/BetterJoy2");
         about.SetIssueUrl("https://github.com/undecimer/BetterJoy2/issues");
         about.Present(_window);

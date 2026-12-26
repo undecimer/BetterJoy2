@@ -426,6 +426,7 @@ public class JoyconManager
         }
 
         _form.AddController(controller);
+        RefreshAllPlayerLeds();
 
         // attempt to auto join-up joycons on connection
         var doNotRejoin = controller.Config.DoNotRejoin;
@@ -508,6 +509,7 @@ public class JoyconManager
             oldState > Joycon.Status.AttachError)
         {
             _form.RemoveController(controller);
+            RefreshAllPlayerLeds();
         }
 
         var name = controller.GetControllerName();
@@ -906,6 +908,7 @@ public class JoyconManager
                 {
                     if (TryJoinJoycon(controller, otherController))
                     {
+                        RefreshAllPlayerLeds();
                         return true;
                     }
                 }
@@ -918,6 +921,7 @@ public class JoyconManager
                     continue;
                 }
 
+                RefreshAllPlayerLeds();
                 return true;
             }
         }
@@ -971,6 +975,7 @@ public class JoyconManager
 
             controller.RequestSetLEDByPadID();
             otherController.RequestSetLEDByPadID();
+            RefreshAllPlayerLeds();
         }
 
         return true;
@@ -1031,6 +1036,50 @@ public class JoyconManager
         foreach (var controller in Controllers)
         {
             controller.ActiveGyro = false;
+        }
+    }
+
+    public int GetLogicalPlayerIndex(IControllerDevice target)
+    {
+        var seen = new System.Collections.Generic.HashSet<IControllerDevice>();
+        var playerIndex = 0;
+
+        foreach (var c in Controllers.OrderBy(c => c.PadId))
+        {
+            if (!seen.Add(c))
+            {
+                continue;
+            }
+
+            if (c.IsJoined && c.Other != null && c.Other != c)
+            {
+                seen.Add(c.Other);
+                if (ReferenceEquals(c, target) || ReferenceEquals(c.Other, target))
+                {
+                    return playerIndex;
+                }
+            }
+            else if (ReferenceEquals(c, target))
+            {
+                return playerIndex;
+            }
+
+            playerIndex++;
+        }
+
+        return target.IsJoined && target.Other != null
+            ? Math.Min(target.Other.PadId, target.PadId)
+            : target.PadId;
+    }
+
+    private void RefreshAllPlayerLeds()
+    {
+        foreach (var c in Controllers)
+        {
+            if (c.IsDeviceReady)
+            {
+                c.RequestSetLEDByPadID();
+            }
         }
     }
 

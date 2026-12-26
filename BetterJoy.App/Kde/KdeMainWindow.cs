@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
@@ -12,6 +13,8 @@ using Avalonia.Styling;
 using Avalonia.Threading;
 using BetterJoy.Controller.Mapping;
 using BetterJoy.Linux;
+using BetterJoy.Localization;
+using BetterJoy.Platform;
 
 namespace BetterJoy.App.Kde;
 
@@ -21,31 +24,38 @@ namespace BetterJoy.App.Kde;
 /// </summary>
 internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
 {
-    private static readonly (string Label, string Tag)[] GlobalOutputModes =
+    private static readonly (string Key, string Tag)[] GlobalOutputModes =
     [
-        ("Xbox 360 (Default)", "xbox360"),
-        ("Switch Pro (Native)", "switchpro"),
-        ("DualSense (PS5)", "dualsense"),
-        ("DualShock 4 (PS4)", "ds4"),
-        ("None (DSU Only)", "none")
+        ("mode_xbox360_default", "xbox360"),
+        ("mode_switchpro", "switchpro"),
+        ("mode_dualsense", "dualsense"),
+        ("mode_ds4", "ds4"),
+        ("mode_none", "none")
     ];
 
-    private static readonly (string Label, string Tag)[] PerControllerModes =
+    private static readonly (string Key, string Tag)[] PerControllerModes =
     [
-        ("Default (Global)", "default"),
-        ("Xbox 360", "xbox360"),
-        ("Switch Pro (Native)", "switchpro"),
-        ("DualSense (PS5)", "dualsense"),
-        ("DualShock 4 (PS4)", "ds4"),
-        ("None (DSU Only)", "none")
+        ("mode_default_global", "default"),
+        ("mode_xbox360", "xbox360"),
+        ("mode_switchpro", "switchpro"),
+        ("mode_dualsense", "dualsense"),
+        ("mode_ds4", "ds4"),
+        ("mode_none", "none")
     ];
 
-    private static readonly (string Label, string Value)[] GyroModes =
+    private static readonly (string Key, string Value)[] GyroModes =
     [
-        ("None", "none"),
-        ("Mouse", "mouse"),
-        ("Left Stick", "joy_left"),
-        ("Right Stick", "joy_right")
+        ("gyro_none", "none"),
+        ("gyro_mouse", "mouse"),
+        ("gyro_joy_left", "joy_left"),
+        ("gyro_joy_right", "joy_right")
+    ];
+
+    private static readonly (string Key, string Value)[] CloseBehaviorOptions =
+    [
+        ("close_opt_ask", "ask"),
+        ("close_opt_tray", "tray"),
+        ("close_opt_quit", "quit")
     ];
 
     private readonly KdeThemePalette _palette;
@@ -53,6 +63,7 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
     private readonly DispatcherTimer _refreshTimer;
     private readonly Dictionary<string, Bitmap> _iconCache = [];
     private readonly Dictionary<string, CheckBox> _settingChecks = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _expandedKeys = new(StringComparer.OrdinalIgnoreCase);
 
     // Chrome & navigation
     private readonly TextBlock _versionText;
@@ -60,9 +71,12 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
     private readonly TextBlock _dsuStatusText;
     private readonly TextBlock _btStatusText;
     private readonly TextBlock _pageTitleText;
+    private readonly TextBlock _outputLabel;
     private readonly ComboBox _globalOutputCombo;
     private readonly Button _pairButton;
+    private readonly Button _doctorHeaderBtn;
     private readonly Border _rulesBanner;
+    private readonly TextBlock _rulesBannerTitle;
     private readonly TextBlock _rulesBannerText;
     private readonly Button _updateRulesButton;
 
@@ -70,24 +84,43 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
     private readonly Control _controllersPage;
     private readonly Control _settingsPage;
     private readonly Control _logsPage;
-    private readonly List<(string Id, Border Indicator, Border ButtonBg)> _navItems = [];
+    private readonly List<(string Id, Border Indicator, Border ButtonBg, TextBlock Label)> _navItems = [];
 
     // Controllers page widgets
+    private readonly TextBlock _connectedTitleText;
     private readonly TextBlock _controllerCountText;
     private readonly Border _emptyStateCard;
+    private readonly TextBlock _emptyTitleText;
+    private readonly TextBlock _emptyDescText;
     private readonly StackPanel _controllersStack;
 
     // Settings page widgets
-    private readonly ComboBox _gyroCombo;
+    private readonly StackPanel _settingsOuter;
+    private ComboBox _languageCombo = null!;
+    private ComboBox _closeBehaviorCombo = null!;
+    private ComboBox _gyroCombo = null!;
+    private ComboBox _gyroTargetCombo = null!;
+    private string _configuredGyroTarget = "all";
+    private string _configuredCloseBehavior = "ask";
+    private string _lastGyroTargetSig = string.Empty;
 
     // Logs page widgets
+    private readonly TextBlock _logsTitleText;
+    private readonly Button _logsDoctorBtn;
+    private readonly Button _logsCopyBtn;
     private readonly TextBox _logTextBox;
     private readonly ScrollViewer _logScroller;
 
+    private string _currentPageId = "controllers";
     private bool _loadingConfig;
     private bool _buildingCards;
+    private bool _closeDialogOpen;
+    private bool _pairing;
     private volatile string _lastCardsSignature = string.Empty;
     private bool _shuttingDown;
+    private readonly Action _langChangedHandler;
+
+    public bool ForceQuit { get; set; }
 
     public KdeMainWindow()
     {
@@ -145,9 +178,9 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
 
         var navStack = new StackPanel { Spacing = 4 };
         Grid.SetRow(navStack, 1);
-        navStack.Children.Add(CreateNavItem("controllers", "Controllers"));
-        navStack.Children.Add(CreateNavItem("settings", "Settings"));
-        navStack.Children.Add(CreateNavItem("logs", "Activity Log"));
+        navStack.Children.Add(CreateNavItem("controllers", L.T("tab_controllers")));
+        navStack.Children.Add(CreateNavItem("settings", L.T("tab_settings")));
+        navStack.Children.Add(CreateNavItem("logs", L.T("tab_logs")));
         sidebarLayout.Children.Add(navStack);
 
         var statusFooter = new StackPanel
@@ -196,18 +229,19 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
 
         var headerActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
         Grid.SetColumn(headerActions, 1);
-        headerActions.Children.Add(new TextBlock
+        _outputLabel = new TextBlock
         {
-            Text = "Output:",
+            Text = L.T("label_default_output") + ":",
             FontSize = 12,
             Foreground = Brush(_palette.MutedFg),
             VerticalAlignment = VerticalAlignment.Center
-        });
+        };
+        headerActions.Children.Add(_outputLabel);
 
         _globalOutputCombo = new ComboBox { Width = 185, VerticalAlignment = VerticalAlignment.Center };
-        foreach (var (label, tag) in GlobalOutputModes)
+        foreach (var (key, tag) in GlobalOutputModes)
         {
-            _globalOutputCombo.Items.Add(new ComboBoxItem { Content = label, Tag = tag });
+            _globalOutputCombo.Items.Add(new ComboBoxItem { Content = L.T(key), Tag = tag });
         }
         _globalOutputCombo.SelectedIndex = 0;
         _globalOutputCombo.SelectionChanged += async (_, _) =>
@@ -224,7 +258,7 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
 
         _pairButton = new Button
         {
-            Content = "Pair Switch 2 (BLE)",
+            Content = L.T("btn_pair"),
             Background = Brush(_palette.AccentColor),
             Foreground = new SolidColorBrush(Colors.White),
             FontWeight = FontWeight.SemiBold,
@@ -235,13 +269,13 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
         _pairButton.Click += async (_, _) => await TriggerPairAsync();
         headerActions.Children.Add(_pairButton);
 
-        var doctorBtn = CreateBreezeButton("Doctor");
-        doctorBtn.Click += (_, _) =>
+        _doctorHeaderBtn = CreateBreezeButton(L.T("btn_doctor"));
+        _doctorHeaderBtn.Click += (_, _) =>
         {
             SelectPage("logs");
             _session.RunDoctor();
         };
-        headerActions.Children.Add(doctorBtn);
+        headerActions.Children.Add(_doctorHeaderBtn);
 
         headerRow.Children.Add(headerActions);
         headerBar.Child = headerRow;
@@ -261,13 +295,14 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
         Grid.SetRow(_rulesBanner, 1);
         var bannerGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         var bannerStack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-        bannerStack.Children.Add(new TextBlock
+        _rulesBannerTitle = new TextBlock
         {
-            Text = "System Rules Update Available",
+            Text = L.T("rules_banner_title"),
             FontWeight = FontWeight.SemiBold,
             FontSize = 12.5,
             Foreground = new SolidColorBrush(Color.Parse(_palette.IsDark ? "#FCD34D" : "#92400E"))
-        });
+        };
+        bannerStack.Children.Add(_rulesBannerTitle);
         _rulesBannerText = new TextBlock
         {
             FontSize = 11.5,
@@ -279,7 +314,7 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
 
         _updateRulesButton = new Button
         {
-            Content = "Update System Rules",
+            Content = L.T("btn_update_rules"),
             Background = new SolidColorBrush(Color.Parse("#D97706")),
             Foreground = new SolidColorBrush(Colors.White),
             FontWeight = FontWeight.SemiBold,
@@ -298,9 +333,9 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
         var pageHost = new Grid { Margin = new Thickness(20, 16, 20, 18) };
         Grid.SetRow(pageHost, 2);
 
-        _controllersPage = BuildControllersPage(out _controllerCountText, out _emptyStateCard, out _controllersStack);
-        _settingsPage = BuildSettingsPage(out _gyroCombo);
-        _logsPage = BuildLogsPage(out _logTextBox, out _logScroller);
+        _controllersPage = BuildControllersPage(out _connectedTitleText, out _controllerCountText, out _emptyStateCard, out _emptyTitleText, out _emptyDescText, out _controllersStack);
+        _settingsPage = BuildSettingsPage(out _settingsOuter);
+        _logsPage = BuildLogsPage(out _logsTitleText, out _logsDoctorBtn, out _logsCopyBtn, out _logTextBox, out _logScroller);
 
         pageHost.Children.Add(_controllersPage);
         pageHost.Children.Add(_settingsPage);
@@ -317,9 +352,69 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
 
         _session.StatusChanged += status => Dispatcher.UIThread.Post(() => RenderStatus(status));
         _session.LogLineAppended += line => Dispatcher.UIThread.Post(() => AppendLog(line));
+        _langChangedHandler = () => Dispatcher.UIThread.Post(ApplyTranslations);
+        L.LanguageChanged += _langChangedHandler;
 
         Opened += async (_, _) => await InitializeBackendAsync();
-        Closed += (_, _) => ShutdownEngineSync();
+        Closing += HandleWindowClosing;
+        Closed += (_, _) =>
+        {
+            L.LanguageChanged -= _langChangedHandler;
+            if (ForceQuit) ShutdownEngineSync();
+        };
+    }
+
+    private async void HandleWindowClosing(object? sender, WindowClosingEventArgs e)
+    {
+        if (ForceQuit || _shuttingDown) return;
+
+        var behavior = (_configuredCloseBehavior ?? "ask").Trim().ToLowerInvariant();
+        if (behavior == "tray")
+        {
+            e.Cancel = true;
+            Hide();
+            return;
+        }
+        if (behavior == "quit")
+        {
+            ForceQuit = true;
+            ShutdownEngineSync();
+            return;
+        }
+
+        e.Cancel = true;
+        if (_closeDialogOpen) return;
+        _closeDialogOpen = true;
+        try
+        {
+            var res = await AvaloniaCloseDialog.ShowAsync(this, _palette.IsDark);
+            if (res.Action == CloseDialogAction.MinimizeToTray)
+            {
+                if (res.Remember)
+                {
+                    _configuredCloseBehavior = "tray";
+                    SelectComboByTag(_closeBehaviorCombo, "tray");
+                    await _session.SetConfigAsync("CloseBehavior", "tray");
+                }
+                Hide();
+            }
+            else if (res.Action == CloseDialogAction.Quit)
+            {
+                if (res.Remember)
+                {
+                    _configuredCloseBehavior = "quit";
+                    SelectComboByTag(_closeBehaviorCombo, "quit");
+                    await _session.SetConfigAsync("CloseBehavior", "quit");
+                }
+                ForceQuit = true;
+                ShutdownEngineSync();
+                Close();
+            }
+        }
+        finally
+        {
+            _closeDialogOpen = false;
+        }
     }
 
     private Control CreateNavItem(string id, string label)
@@ -364,21 +459,22 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
         };
         btn.Click += (_, _) => SelectPage(id);
 
-        _navItems.Add((id, indicator, bg));
+        _navItems.Add((id, indicator, bg, text));
         return btn;
     }
 
     private void SelectPage(string id)
     {
+        _currentPageId = id;
         _controllersPage.IsVisible = id == "controllers";
         _settingsPage.IsVisible = id == "settings";
         _logsPage.IsVisible = id == "logs";
 
         _pageTitleText.Text = id switch
         {
-            "settings" => "Settings",
-            "logs" => "Activity Log",
-            _ => "Controllers"
+            "settings" => L.T("tab_settings"),
+            "logs" => L.T("tab_logs"),
+            _ => L.T("tab_controllers")
         };
 
         foreach (var item in _navItems)
@@ -391,22 +487,23 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
         }
     }
 
-    private Control BuildControllersPage(out TextBlock countText, out Border emptyCard, out StackPanel stack)
+    private Control BuildControllersPage(out TextBlock titleText, out TextBlock countText, out Border emptyCard, out TextBlock emptyTitle, out TextBlock emptyDesc, out StackPanel stack)
     {
         var scroller = new ScrollViewer();
         var outer = new StackPanel { Spacing = 12 };
 
         var topRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        topRow.Children.Add(new TextBlock
+        titleText = new TextBlock
         {
-            Text = "Connected Controllers",
+            Text = L.T("label_connected"),
             FontSize = 13.5,
             FontWeight = FontWeight.SemiBold,
             Foreground = Brush(_palette.WindowFg)
-        });
+        };
+        topRow.Children.Add(titleText);
         countText = new TextBlock
         {
-            Text = "0 connected",
+            Text = ControllerDisplayItem.FormatPlayerCount(0, 0),
             FontSize = 12,
             Foreground = Brush(_palette.MutedFg),
             VerticalAlignment = VerticalAlignment.Center
@@ -414,6 +511,24 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
         Grid.SetColumn(countText, 1);
         topRow.Children.Add(countText);
         outer.Children.Add(topRow);
+
+        emptyTitle = new TextBlock
+        {
+            Text = L.T("empty_title"),
+            FontSize = 15,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = Brush(_palette.WindowFg),
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        emptyDesc = new TextBlock
+        {
+            Text = L.T("empty_desc"),
+            FontSize = 12.5,
+            TextWrapping = TextWrapping.Wrap,
+            TextAlignment = TextAlignment.Center,
+            Foreground = Brush(_palette.MutedFg),
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
 
         emptyCard = new Border
         {
@@ -426,31 +541,7 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
             {
                 Spacing = 6,
                 HorizontalAlignment = HorizontalAlignment.Center,
-                Children =
-                {
-                    new TextBlock
-                    {
-                        Text = "No Switch Controllers Connected",
-                        FontSize = 15,
-                        FontWeight = FontWeight.SemiBold,
-                        Foreground = Brush(_palette.WindowFg),
-                        HorizontalAlignment = HorizontalAlignment.Center
-                    },
-                    new TextBlock
-                    {
-                        Text = "Plug in a Pro Controller 1/2, Joy-Con 1/2, or NSO GameCube over USB-C,",
-                        FontSize = 12.5,
-                        Foreground = Brush(_palette.MutedFg),
-                        HorizontalAlignment = HorizontalAlignment.Center
-                    },
-                    new TextBlock
-                    {
-                        Text = "or click Pair Switch 2 (BLE) while holding SYNC.",
-                        FontSize = 12.5,
-                        Foreground = Brush(_palette.MutedFg),
-                        HorizontalAlignment = HorizontalAlignment.Center
-                    }
-                }
+                Children = { emptyTitle, emptyDesc }
             }
         };
         outer.Children.Add(emptyCard);
@@ -462,54 +553,104 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
         return scroller;
     }
 
-    private Control BuildSettingsPage(out ComboBox gyroCombo)
+    private Control BuildSettingsPage(out StackPanel outer)
     {
         var scroller = new ScrollViewer();
-        var outer = new StackPanel { Spacing = 14 };
+        outer = new StackPanel { Spacing = 14 };
+        PopulateSettingsSections(outer);
+        scroller.Content = outer;
+        return scroller;
+    }
 
-        outer.Children.Add(CreateFormSection("Virtual Controller & Haptics",
-            CreateCheckRow("UseHidHide", "Hide physical device (EVIOCGRAB)", "Prevents games from seeing double inputs from the raw Switch node"),
-            CreateCheckRow("MotionServer", "DSU motion server (:26760)", "Streams gyro and accelerometer data via Cemuhook UDP"),
-            CreateCheckRow("EnableRumble", "Enable rumble / force feedback", "Forwards game vibration to physical controllers")));
+    private void PopulateSettingsSections(StackPanel outer)
+    {
+        outer.Children.Clear();
+        _settingChecks.Clear();
 
-        outer.Children.Add(CreateFormSection("Button Layout",
-            CreateCheckRow("SwapAB", "Swap A / B (Xbox layout)", "Maps Nintendo right/bottom face buttons to Xbox positions"),
-            CreateCheckRow("SwapXY", "Swap X / Y (Xbox layout)", "Maps Nintendo top/left face buttons to Xbox positions")));
-
-        outer.Children.Add(CreateFormSection("Switch 2 Pro Controller Audio",
-            CreateCheckRow("EnablePro2Audio", "3.5mm headset output (PipeWire / BLE)", "Routes audio to the Pro Controller 2 headphone jack"),
-            CreateCheckRow("EnablePro2UsbMic", "USB-C TRRS mic management", "Exposes the headset microphone over USB-C"),
-            CreateCheckRow("AutoSwitchPro2UsbMic", "Auto-switch default mic on plug", "Selects the Pro Controller 2 headset mic automatically")));
-
-        gyroCombo = new ComboBox { Width = 170 };
-        foreach (var (label, val) in GyroModes)
+        _languageCombo = new ComboBox { Width = 200 };
+        foreach (var lang in L.SupportedLanguages)
         {
-            gyroCombo.Items.Add(new ComboBoxItem { Content = label, Tag = val });
+            _languageCombo.Items.Add(new ComboBoxItem { Content = lang.NativeName, Tag = lang.Code });
         }
-        gyroCombo.SelectedIndex = 0;
-        var gyroRef = gyroCombo;
-        gyroCombo.SelectionChanged += async (_, _) =>
+        SelectComboByTag(_languageCombo, L.ConfiguredLanguage);
+        _languageCombo.SelectionChanged += async (_, _) =>
+        {
+            if (_loadingConfig || _languageCombo.SelectedItem is not ComboBoxItem item || item.Tag is not string code) return;
+            L.SetLanguage(code);
+            await _session.SetConfigAsync("Language", code);
+        };
+
+        _closeBehaviorCombo = new ComboBox { Width = 220 };
+        foreach (var (key, val) in CloseBehaviorOptions)
+        {
+            _closeBehaviorCombo.Items.Add(new ComboBoxItem { Content = L.T(key), Tag = val });
+        }
+        SelectComboByTag(_closeBehaviorCombo, _configuredCloseBehavior);
+        _closeBehaviorCombo.SelectionChanged += async (_, _) =>
+        {
+            if (_loadingConfig || _closeBehaviorCombo.SelectedItem is not ComboBoxItem item || item.Tag is not string val) return;
+            _configuredCloseBehavior = val;
+            await _session.SetConfigAsync("CloseBehavior", val);
+        };
+
+        outer.Children.Add(CreateFormSection(L.T("set_group_general"),
+            CreateLabeledRow(L.T("set_language"), L.T("set_language_sub"), _languageCombo),
+            CreateLabeledRow(L.T("set_close_behavior"), L.T("set_close_behavior_sub"), _closeBehaviorCombo)));
+
+        outer.Children.Add(CreateFormSection(L.T("set_group_virtual"),
+            CreateCheckRow("UseHidHide", L.T("set_hide_phys"), L.T("set_hide_phys_sub")),
+            CreateCheckRow("MotionServer", L.T("set_motion"), L.T("set_motion_sub")),
+            CreateCheckRow("EnableRumble", L.T("set_rumble"), L.T("set_rumble_sub"))));
+
+        outer.Children.Add(CreateFormSection(L.T("set_group_layout"),
+            CreateCheckRow("SwapAB", L.T("set_swap_ab"), L.T("set_swap_ab_sub")),
+            CreateCheckRow("SwapXY", L.T("set_swap_xy"), L.T("set_swap_xy_sub"))));
+
+        outer.Children.Add(CreateFormSection(L.T("set_group_audio"),
+            CreateCheckRow("EnablePro2Audio", L.T("set_pro2_audio"), L.T("set_pro2_audio_sub")),
+            CreateCheckRow("Pro2AudioMirror", L.T("set_pro2_mirror"), L.T("set_pro2_mirror_sub")),
+            CreateCheckRow("EnablePro2UsbMic", L.T("set_pro2_mic"), L.T("set_pro2_mic_sub")),
+            CreateCheckRow("AutoSwitchPro2UsbMic", L.T("set_auto_mic"), L.T("set_auto_mic_sub"))));
+
+        _gyroCombo = new ComboBox { Width = 170 };
+        foreach (var (key, val) in GyroModes)
+        {
+            _gyroCombo.Items.Add(new ComboBoxItem { Content = L.T(key), Tag = val });
+        }
+        _gyroCombo.SelectedIndex = 0;
+        var gyroRef = _gyroCombo;
+        _gyroCombo.SelectionChanged += async (_, _) =>
         {
             if (_loadingConfig || gyroRef.SelectedItem is not ComboBoxItem item || item.Tag is not string val) return;
             await _session.SetConfigAsync("GyroToJoyOrMouse", val);
         };
-        outer.Children.Add(CreateFormSection("Gyro Mapping",
-            CreateLabeledRow("Gyro to Mouse / Stick", "Maps controller motion to pointer or analog stick", gyroCombo)));
 
-        var updateBtn = CreateBreezeButton("Update Rules");
+        _gyroTargetCombo = new ComboBox { Width = 240 };
+        _gyroTargetCombo.Items.Add(new ComboBoxItem { Content = L.T("set_gyro_all"), Tag = "all" });
+        _gyroTargetCombo.SelectedIndex = 0;
+        var targetRef = _gyroTargetCombo;
+        _gyroTargetCombo.SelectionChanged += async (_, _) =>
+        {
+            if (_loadingConfig || targetRef.SelectedItem is not ComboBoxItem item || item.Tag is not string tag) return;
+            _configuredGyroTarget = tag;
+            await _session.SetConfigAsync("GyroTarget", tag);
+        };
+
+        outer.Children.Add(CreateFormSection(L.T("set_group_gyro"),
+            CreateLabeledRow(L.T("set_gyro_mode"), L.T("set_gyro_target_sub"), _gyroCombo),
+            CreateLabeledRow(L.T("set_gyro_target"), L.T("set_gyro_target_sub"), _gyroTargetCombo)));
+
+        var updateBtn = CreateBreezeButton(L.T("btn_update_rules"));
         updateBtn.Click += async (_, _) => await TriggerUpdateRulesAsync();
-        var docBtn = CreateBreezeButton("Run Doctor");
+        var docBtn = CreateBreezeButton(L.T("btn_doctor"));
         docBtn.Click += (_, _) =>
         {
             SelectPage("logs");
             _session.RunDoctor();
         };
-        outer.Children.Add(CreateFormSection("System Diagnostics",
-            CreateLabeledRow("System Rules (udev)", "Permissions for /dev/uinput and /dev/uhid virtual devices", updateBtn),
-            CreateLabeledRow("Linux Doctor", "Check udev rules, native libraries, and Bluetooth", docBtn)));
-
-        scroller.Content = outer;
-        return scroller;
+        outer.Children.Add(CreateFormSection(L.T("set_group_diag"),
+            CreateLabeledRow(L.T("set_udev_rules"), L.T("set_udev_rules_sub"), updateBtn),
+            CreateLabeledRow(L.T("set_doctor_title"), L.T("set_doctor_sub"), docBtn)));
     }
 
     private Control CreateFormSection(string title, params Control[] rows)
@@ -579,25 +720,26 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
         return grid;
     }
 
-    private Control BuildLogsPage(out TextBox logBox, out ScrollViewer scroller)
+    private Control BuildLogsPage(out TextBlock titleText, out Button doctorBtn, out Button copyBtn, out TextBox logBox, out ScrollViewer scroller)
     {
         var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
         var bar = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), Margin = new Thickness(0, 0, 0, 10) };
-        bar.Children.Add(new TextBlock
+        titleText = new TextBlock
         {
-            Text = "Runtime & Diagnostics Log",
+            Text = L.T("tab_logs"),
             FontSize = 13.5,
             FontWeight = FontWeight.SemiBold,
             Foreground = Brush(_palette.WindowFg),
             VerticalAlignment = VerticalAlignment.Center
-        });
-        var doctorBtn = CreateBreezeButton("Run Doctor");
+        };
+        bar.Children.Add(titleText);
+        doctorBtn = CreateBreezeButton(L.T("btn_doctor"));
         doctorBtn.Margin = new Thickness(0, 0, 8, 0);
         doctorBtn.Click += (_, _) => _session.RunDoctor();
         Grid.SetColumn(doctorBtn, 1);
         bar.Children.Add(doctorBtn);
 
-        var copyBtn = CreateBreezeButton("Copy Logs");
+        copyBtn = CreateBreezeButton(L.T("btn_copy_logs"));
         copyBtn.Click += async (_, _) =>
         {
             if (Clipboard != null)
@@ -690,14 +832,85 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
                     cb.IsChecked = IsTrue(key);
                 }
 
+                var lang = cfg.TryGetValue("Language", out var lc) && !string.IsNullOrWhiteSpace(lc) ? lc : "auto";
+                L.SetLanguage(lang);
+                SelectComboByTag(_languageCombo, lang);
+
+                _configuredCloseBehavior = cfg.TryGetValue("CloseBehavior", out var cbVal) && !string.IsNullOrWhiteSpace(cbVal) ? cbVal : "ask";
+                SelectComboByTag(_closeBehaviorCombo, _configuredCloseBehavior);
+
                 var gyro = cfg.TryGetValue("GyroToJoyOrMouse", out var gv) ? gv : "none";
                 SelectComboByTag(_gyroCombo, gyro);
+                _configuredGyroTarget = cfg.TryGetValue("GyroTarget", out var gt) && !string.IsNullOrWhiteSpace(gt) ? gt : "all";
+                _lastGyroTargetSig = string.Empty;
+                if (_session.LastStatus != null) RefreshGyroTargetOptions(_session.LastStatus.Controllers);
             }
             finally
             {
                 _loadingConfig = false;
             }
         });
+    }
+
+    private void ApplyTranslations()
+    {
+        if (_shuttingDown) return;
+        var prev = _loadingConfig;
+        _loadingConfig = true;
+        try
+        {
+            foreach (var item in _navItems)
+            {
+                item.Label.Text = item.Id switch
+                {
+                    "settings" => L.T("tab_settings"),
+                    "logs" => L.T("tab_logs"),
+                    _ => L.T("tab_controllers")
+                };
+            }
+            _pageTitleText.Text = _currentPageId switch
+            {
+                "settings" => L.T("tab_settings"),
+                "logs" => L.T("tab_logs"),
+                _ => L.T("tab_controllers")
+            };
+            _outputLabel.Text = L.T("label_default_output") + ":";
+            var selOut = (_globalOutputCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "xbox360";
+            _globalOutputCombo.Items.Clear();
+            foreach (var (key, tag) in GlobalOutputModes)
+            {
+                _globalOutputCombo.Items.Add(new ComboBoxItem { Content = L.T(key), Tag = tag });
+            }
+            SelectComboByTag(_globalOutputCombo, selOut);
+
+            _pairButton.Content = _pairing ? L.T("btn_pair_scanning") : L.T("btn_pair");
+            _doctorHeaderBtn.Content = L.T("btn_doctor");
+            _rulesBannerTitle.Text = L.T("rules_banner_title");
+            _updateRulesButton.Content = L.T("btn_update_rules");
+            _connectedTitleText.Text = L.T("label_connected");
+            _emptyTitleText.Text = L.T("empty_title");
+            _emptyDescText.Text = L.T("empty_desc");
+            _logsTitleText.Text = L.T("tab_logs");
+            _logsDoctorBtn.Content = L.T("btn_doctor");
+            _logsCopyBtn.Content = L.T("btn_copy_logs");
+
+            var prevStates = _settingChecks.ToDictionary(kv => kv.Key, kv => kv.Value.IsChecked == true);
+            var prevGyro = (_gyroCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "none";
+            PopulateSettingsSections(_settingsOuter);
+            foreach (var (key, val) in prevStates)
+            {
+                if (_settingChecks.TryGetValue(key, out var cb)) cb.IsChecked = val;
+            }
+            SelectComboByTag(_gyroCombo, prevGyro);
+
+            _lastGyroTargetSig = string.Empty;
+            _lastCardsSignature = string.Empty;
+            if (_session.LastStatus != null) RenderStatus(_session.LastStatus);
+        }
+        finally
+        {
+            _loadingConfig = prev;
+        }
     }
 
     private void RenderStatus(EngineStatusSnapshot status)
@@ -712,12 +925,15 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
         _rulesBanner.IsVisible = !status.SystemRulesUpToDate;
         _rulesBannerText.Text = status.SystemRulesSummary ?? string.Empty;
 
+        var groups = ControllerDisplayGroup.Group(status.Controllers);
         var count = status.Controllers.Count;
-        _controllerCountText.Text = count == 1 ? "1 connected" : $"{count} connected";
-        _emptyStateCard.IsVisible = count == 0;
+        _controllerCountText.Text = ControllerDisplayItem.FormatPlayerCount(groups.Count, count);
+        _emptyStateCard.IsVisible = groups.Count == 0;
+
+        RefreshGyroTargetOptions(status.Controllers);
 
         var sig = string.Join("|", status.Controllers.Select(c =>
-            $"{c.Path}:{c.PadId}:{c.Name}:{c.Transport}:{c.Battery}:{c.Charging}:{c.IsJoined}:{c.HeadsetConnected}:{c.EffectiveOutputMode}:{c.OutputModeOverride ?? ""}"));
+            $"{c.Path}:{c.PlayerNumber}:{c.PadId}:{c.Name}:{c.Transport}:{c.Battery}:{c.BatteryPercent}:{c.Charging}:{c.IsJoined}:{c.JoinedWith ?? ""}:{c.HeadsetConnected}:{c.EffectiveOutputMode}:{c.OutputModeOverride ?? ""}:{c.BodyColorHex}:{c.AccentColorHex}"));
         if (sig == _lastCardsSignature) return;
         _lastCardsSignature = sig;
 
@@ -725,9 +941,9 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
         try
         {
             _controllersStack.Children.Clear();
-            foreach (var c in status.Controllers)
+            foreach (var item in groups)
             {
-                _controllersStack.Children.Add(BuildControllerCard(c));
+                _controllersStack.Children.Add(BuildControllerCard(item));
             }
         }
         finally
@@ -736,27 +952,57 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
         }
     }
 
-    private Control BuildControllerCard(ControllerSnapshot c)
+    private void RefreshGyroTargetOptions(IReadOnlyList<ControllerSnapshot> controllers)
     {
+        var sig = $"{_configuredGyroTarget}|" + string.Join(",", controllers.Select(c => $"{c.SerialOrMac}:{c.PlayerNumber}:{c.Name}"));
+        if (sig == _lastGyroTargetSig) return;
+        _lastGyroTargetSig = sig;
+
+        var prev = _loadingConfig;
+        _loadingConfig = true;
+        try
+        {
+            _gyroTargetCombo.Items.Clear();
+            _gyroTargetCombo.Items.Add(new ComboBoxItem { Content = L.T("set_gyro_all"), Tag = "all" });
+            var sel = 0;
+            foreach (var c in controllers.OrderBy(x => x.PlayerNumber).ThenBy(x => x.PadId))
+            {
+                _gyroTargetCombo.Items.Add(new ComboBoxItem { Content = $"P{c.PlayerNumber} · {c.Name} ({c.SerialOrMac})", Tag = c.SerialOrMac });
+                if (string.Equals(c.SerialOrMac, _configuredGyroTarget, StringComparison.OrdinalIgnoreCase))
+                {
+                    sel = _gyroTargetCombo.Items.Count - 1;
+                }
+            }
+            _gyroTargetCombo.SelectedIndex = sel;
+        }
+        finally
+        {
+            _loadingConfig = prev;
+        }
+    }
+
+    private Control BuildControllerCard(ControllerDisplayItem item)
+    {
+        var c = item.Primary;
         var card = new Border
         {
             CornerRadius = new CornerRadius(6),
             Padding = new Thickness(14),
             Background = Brush(_palette.CardBg),
-            BorderBrush = Brush(c.IsJoined ? _palette.AccentColor : _palette.BorderColor),
+            BorderBrush = Brush(item.IsPair ? _palette.AccentColor : _palette.BorderColor),
             BorderThickness = new Thickness(1)
         };
 
         var root = new StackPanel { Spacing = 10 };
         var top = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
 
-        var icon = LoadControllerIcon(c);
+        var icon = LoadControllerIcon(item);
         if (icon != null)
         {
             top.Children.Add(new Image
             {
                 Source = icon,
-                Width = 42,
+                Width = item.IsPair ? 52 : 42,
                 Height = 42,
                 Margin = new Thickness(0, 0, 12, 0),
                 VerticalAlignment = VerticalAlignment.Center
@@ -767,14 +1013,14 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
         Grid.SetColumn(meta, 1);
         meta.Children.Add(new TextBlock
         {
-            Text = $"P{c.PadId + 1} · {c.Name}",
+            Text = $"P{item.PlayerNumber} · {item.Title}",
             FontSize = 13.5,
             FontWeight = FontWeight.SemiBold,
             Foreground = Brush(_palette.WindowFg)
         });
-        var extras = new List<string> { c.Transport, c.Charging ? $"{c.Battery} (Charging)" : c.Battery, c.SerialOrMac };
-        if (c.IsJoined) extras.Add("Joined");
-        if (c.HeadsetConnected) extras.Add("3.5mm");
+        var extras = new List<string> { c.Transport, item.BatterySummary };
+        if (!item.IsPair) extras.Add(c.SerialOrMac);
+        if (c.HeadsetConnected || (item.Secondary?.HeadsetConnected ?? false)) extras.Add(L.T("label_headset"));
         meta.Children.Add(new TextBlock
         {
             Text = string.Join(" · ", extras),
@@ -782,6 +1028,9 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
             Foreground = Brush(_palette.MutedFg)
         });
         top.Children.Add(meta);
+
+        var isExpanded = _expandedKeys.Contains(c.Path);
+        var detailsPanel = new StackPanel { Spacing = 8, IsVisible = isExpanded };
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
         Grid.SetColumn(actions, 2);
@@ -796,20 +1045,41 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
             ColorFromHex(_palette.AccentColor.ToHexWithAlpha(0x26)),
             ColorFromHex(_palette.AccentColor.ToHexWithAlpha(0x66))));
 
-        var locateBtn = CreateBreezeButton("Locate");
-        locateBtn.Click += async (_, _) => await _session.RunActionAsync("locate", c.Path);
+        var locateBtn = CreateBreezeButton(L.T("btn_locate"));
+        locateBtn.Click += async (_, _) =>
+        {
+            await _session.RunActionAsync("locate", c.Path);
+            if (item.Secondary != null) await _session.RunActionAsync("locate", item.Secondary.Path);
+        };
         actions.Children.Add(locateBtn);
 
         if (c.IsJoycon)
         {
-            var joinBtn = CreateBreezeButton(c.IsJoined ? "Split" : "Join");
+            var joinBtn = CreateBreezeButton(item.IsPair || c.IsJoined ? L.T("btn_split") : L.T("btn_join"));
             joinBtn.Click += async (_, _) => await _session.RunActionAsync("join", c.Path);
             actions.Children.Add(joinBtn);
         }
 
-        var dcBtn = CreateBreezeButton("Disconnect");
-        dcBtn.Click += async (_, _) => await _session.RunActionAsync("disconnect", c.Path);
+        var dcBtn = CreateBreezeButton(L.T("btn_disconnect"));
+        dcBtn.Click += async (_, _) =>
+        {
+            await _session.RunActionAsync("disconnect", c.Path);
+            if (item.Secondary != null) await _session.RunActionAsync("disconnect", item.Secondary.Path);
+        };
         actions.Children.Add(dcBtn);
+
+        var toggleBtn = CreateBreezeButton(isExpanded ? "▾" : "▸");
+        toggleBtn.Padding = new Thickness(8, 5);
+        var expandKey = c.Path;
+        toggleBtn.Click += (_, _) =>
+        {
+            var nowExpanded = !detailsPanel.IsVisible;
+            detailsPanel.IsVisible = nowExpanded;
+            toggleBtn.Content = nowExpanded ? "▾" : "▸";
+            if (nowExpanded) _expandedKeys.Add(expandKey);
+            else _expandedKeys.Remove(expandKey);
+        };
+        actions.Children.Add(toggleBtn);
 
         top.Children.Add(actions);
         root.Children.Add(top);
@@ -817,7 +1087,7 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
         var modeRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,220") };
         modeRow.Children.Add(new TextBlock
         {
-            Text = c.IsJoined ? "Pair Output Mode:" : "Output Mode:",
+            Text = (item.IsPair ? L.T("label_pair_mode") : L.T("label_output_mode")) + ":",
             FontSize = 12,
             Foreground = Brush(_palette.MutedFg),
             VerticalAlignment = VerticalAlignment.Center,
@@ -825,30 +1095,46 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
         });
         var modeCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
         Grid.SetColumn(modeCombo, 1);
-        foreach (var (label, tag) in PerControllerModes)
+        foreach (var (key, tag) in PerControllerModes)
         {
-            modeCombo.Items.Add(new ComboBoxItem { Content = label, Tag = tag });
+            modeCombo.Items.Add(new ComboBoxItem { Content = L.T(key), Tag = tag });
         }
         var selTag = string.IsNullOrWhiteSpace(c.OutputModeOverride) ? "default" : c.OutputModeOverride.ToLowerInvariant();
         SelectComboByTag(modeCombo, selTag);
         var path = c.Path;
         modeCombo.SelectionChanged += async (_, _) =>
         {
-            if (_buildingCards || modeCombo.SelectedItem is not ComboBoxItem item || item.Tag is not string tag) return;
+            if (_buildingCards || modeCombo.SelectedItem is not ComboBoxItem item2 || item2.Tag is not string tag) return;
             _lastCardsSignature = string.Empty;
             await _session.SetControllerModeAsync(path, tag);
         };
         modeRow.Children.Add(modeCombo);
-        root.Children.Add(modeRow);
+        detailsPanel.Children.Add(modeRow);
 
+        if (item.IsPair && item.Secondary != null)
+        {
+            var halvesRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            var locL = CreateBreezeButton($"{L.T("btn_locate_l")} ({ControllerDisplayItem.FormatBattery(item.Primary)})");
+            locL.FontSize = 11;
+            locL.Click += async (_, _) => await _session.RunActionAsync("locate", item.Primary.Path);
+            var locR = CreateBreezeButton($"{L.T("btn_locate_r")} ({ControllerDisplayItem.FormatBattery(item.Secondary)})");
+            locR.FontSize = 11;
+            locR.Click += async (_, _) => await _session.RunActionAsync("locate", item.Secondary.Path);
+            halvesRow.Children.Add(locL);
+            halvesRow.Children.Add(locR);
+            detailsPanel.Children.Add(halvesRow);
+        }
+
+        root.Children.Add(detailsPanel);
         card.Child = root;
         return card;
     }
 
     public async Task TriggerPairAsync()
     {
+        _pairing = true;
         _pairButton.IsEnabled = false;
-        _pairButton.Content = "Scanning (hold SYNC)...";
+        _pairButton.Content = L.T("btn_pair_scanning");
         try
         {
             _ = await _session.PairSwitch2Async(15);
@@ -859,15 +1145,16 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
         }
         finally
         {
+            _pairing = false;
             _pairButton.IsEnabled = true;
-            _pairButton.Content = "Pair Switch 2 (BLE)";
+            _pairButton.Content = L.T("btn_pair");
         }
     }
 
     private async Task TriggerUpdateRulesAsync()
     {
         _updateRulesButton.IsEnabled = false;
-        _updateRulesButton.Content = "Updating...";
+        _updateRulesButton.Content = L.T("btn_updating");
         try
         {
             _ = await _session.UpdateSystemRulesAsync();
@@ -875,7 +1162,7 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
         finally
         {
             _updateRulesButton.IsEnabled = true;
-            _updateRulesButton.Content = "Update System Rules";
+            _updateRulesButton.Content = L.T("btn_update_rules");
             _lastCardsSignature = string.Empty;
         }
     }
@@ -935,40 +1222,39 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
 
     private static string FormatModeChip(string mode, bool isOverride)
     {
-        var label = mode.ToLowerInvariant() switch
-        {
-            "switchpro" => "Switch Pro",
-            "dualsense" => "DualSense",
-            "ds4" => "DS4",
-            "none" => "DSU Only",
-            _ => "X360"
-        };
+        var label = L.ModeShortLabel(mode);
         return isOverride ? $"{label}*" : label;
     }
 
-    private Bitmap? LoadControllerIcon(ControllerSnapshot c)
+    private Bitmap? LoadControllerIcon(ControllerDisplayItem item)
     {
-        var stem = c.Type switch
-        {
-            "Pro" or "Pro2" or "GameCubeNSO" => "pro",
-            "JoyconLeft" or "Joycon2Left" => "jc_left",
-            "JoyconRight" or "Joycon2Right" => "jc_right",
-            "SNES" => "snes",
-            "NES" => "nes",
-            "N64" => "n64",
-            "FamicomI" => "famicom_i",
-            "FamicomII" => "famicom_ii",
-            _ => "pro"
-        };
-        if (c.Charging) stem += "_charging";
-        if (_iconCache.TryGetValue(stem, out var cached)) return cached;
+        var l = item.Primary;
+        var r = item.Secondary;
+        var key = r != null
+            ? $"pair:{l.Type}:{l.BodyColorHex}:{l.ButtonColorHex}:{l.AccentColorHex}:{l.Charging}|{r.Type}:{r.BodyColorHex}:{r.ButtonColorHex}:{r.AccentColorHex}:{r.Charging}"
+            : $"single:{l.Type}:{l.BodyColorHex}:{l.ButtonColorHex}:{l.AccentColorHex}:{l.Charging}";
+        if (_iconCache.TryGetValue(key, out var cached)) return cached;
 
         try
         {
-            using var s = AssetLoader.Open(new Uri($"avares://betterjoy-gui/Assets/Icons/{stem}.png"));
-            var bmp = new Bitmap(s);
-            _iconCache[stem] = bmp;
-            return bmp;
+            var width = r != null ? 56 : 48;
+            const int height = 48;
+            var rgba = r != null
+                ? ControllerIconRenderer.RenderJoinedPairRgba(
+                    l.Type, l.BodyColorHex, l.ButtonColorHex, l.AccentColorHex, l.Charging,
+                    r.Type, r.BodyColorHex, r.ButtonColorHex, r.AccentColorHex, r.Charging,
+                    width, height)
+                : ControllerIconRenderer.RenderSingleRgba(
+                    l.Type, l.BodyColorHex, l.ButtonColorHex, l.AccentColorHex, l.Charging,
+                    width, height);
+            var bgra = ControllerIconRenderer.ConvertRgbaToBgra(rgba);
+            var wb = new WriteableBitmap(new PixelSize(width, height), new Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Unpremul);
+            using (var fb = wb.Lock())
+            {
+                Marshal.Copy(bgra, 0, fb.Address, bgra.Length);
+            }
+            _iconCache[key] = wb;
+            return wb;
         }
         catch
         {

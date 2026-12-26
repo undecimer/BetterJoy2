@@ -71,13 +71,20 @@ public class Switch2Device : IControllerDevice
     private float _mouseAccumY;
     private int _ownMouseFlags;
     private int _prevCombinedMouseFlags;
+    private float _gyroMouseAccumX;
+    private float _gyroMouseAccumY;
+    private bool _loggedBatteryOnce;
 
     private readonly ISwitch2AudioBridge? _audioStreamer;
     private CancellationTokenSource? _cts;
 
     public bool ActiveGyro { get; set; } = false;
     public BatteryLevel Battery { get; private set; } = BatteryLevel.Unknown;
+    public int BatteryPercent { get; private set; } = -1;
     public bool Charging { get; private set; }
+    public string BodyColorHex { get; private set; } = "#2D3138";
+    public string ButtonColorHex { get; private set; } = "#E4E7EC";
+    public string AccentColorHex { get; private set; } = "#4B525E";
     public bool IsThirdParty { get; }
     public bool IsUSB { get; }
     public IOutputControllerDualShock4 OutDs4 { get; }
@@ -153,6 +160,7 @@ public class Switch2Device : IControllerDevice
         PadId = padId;
         Type = type;
         _isLeft = type is Joycon.ControllerType.Joycon2Left;
+        (BodyColorHex, ButtonColorHex, AccentColorHex) = Ns2Protocol.GetDefaultColors(type);
 
         Config = new ControllerConfig(logger);
         Config.Update();
@@ -209,7 +217,8 @@ public class Switch2Device : IControllerDevice
                 () => new Pro2AudioOptions(
                     Config.EnablePro2Audio,
                     Config.EnablePro2UsbMic,
-                    Config.AutoSwitchPro2UsbMic),
+                    Config.AutoSwitchPro2UsbMic,
+                    Config.EnablePro2AudioMirror),
                 (msg, level) => Log(msg, level));
             _transport.HeadsetStateChanged += OnHeadsetStateChanged;
         }
@@ -249,8 +258,9 @@ public class Switch2Device : IControllerDevice
             _transport.ConnectAsync(_cts.Token).GetAwaiter().GetResult();
             SetState(Joycon.Status.Attached);
 
-            // Read factory stick calibration (SPI, command 02:04)
+            // Read factory stick calibration & hardware shell colors (SPI, command 02:04)
             LoadStickCalibrationAsync(_cts.Token).GetAwaiter().GetResult();
+            LoadControllerColorsAsync(_cts.Token).GetAwaiter().GetResult();
         }
         catch (Exception e)
         {
@@ -289,6 +299,20 @@ public class Switch2Device : IControllerDevice
         catch (Exception e)
         {
             Log($"Stick calibration read failed ({e.Message}); using defaults.", LogLevel.Debug);
+        }
+    }
+
+    private async Task LoadControllerColorsAsync(CancellationToken ct)
+    {
+        try
+        {
+            var colorData = await _transport.ReadMemoryAsync(Ns2Protocol.ControllerColorsLen, Ns2Protocol.AddrControllerColors, ct);
+            (BodyColorHex, ButtonColorHex, AccentColorHex) = Ns2Protocol.ParseControllerColors(colorData, Type);
+            Log($"Controller colors (SPI 0x{Ns2Protocol.AddrControllerColors:X6}): raw={Convert.ToHexString(colorData)} body={BodyColorHex} btn={ButtonColorHex} accent={AccentColorHex}", LogLevel.Debug);
+        }
+        catch (Exception e)
+        {
+            Log($"Controller color read skipped ({e.Message}); using defaults ({BodyColorHex}/{AccentColorHex}).", LogLevel.Debug);
         }
     }
 
@@ -472,6 +496,7 @@ public class Switch2Device : IControllerDevice
         CopyInputFromJoinedController();
         ApplyMotion(input);
         ApplyBattery(input);
+        ProcessExtraGyroFeature();
 
         Array.Copy(_buttons, _buttonsRemapped, _buttons.Length);
         SimulateRemappedButtons();
@@ -868,16 +893,136 @@ public class Switch2Device : IControllerDevice
         }
     }
 
+    private bool IsGyroFeatureTarget()
+    {
+        if (string.IsNullOrWhiteSpace(Config.GyroTarget) ||
+            string.Equals(Config.GyroTarget, "all", StringComparison.OrdinalIgnoreCase))
+        {
+            return IsPrimaryGyro;
+        }
+
+        return string.Equals(SerialOrMac, Config.GyroTarget, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void ProcessExtraGyroFeature()
+    {
+        if (string.IsNullOrWhiteSpace(Config.ExtraGyroFeature) ||
+            string.Equals(Config.ExtraGyroFeature, "none", StringComparison.OrdinalIgnoreCase))
+        {
+            _gyroMouseAccumX = 0f;
+            _gyroMouseAccumY = 0f;
+            return;
+        }
+
+        if (!IsGyroFeatureTarget())
+        {
+            return;
+        }
+
+        var activeSetting = Settings.Value("active_gyro");
+        if (!string.IsNullOrEmpty(activeSetting) && activeSetting != "0" && !ActiveGyro)
+        {
+            return;
+        }
+
+        var dt = Math.Clamp(_AHRS.SamplePeriod, 0.001f, 0.1f);
+        if (string.Equals(Config.ExtraGyroFeature, "mouse", StringComparison.OrdinalIgnoreCase))
+        {
+            float rawDx;
+            float rawDy;
+            if (Config.UseFilteredMotion)
+            {
+                rawDx = Config.GyroMouseSensitivity[0] * (_curRotation[1] - _curRotation[4]);
+                rawDy = -(Config.GyroMouseSensitivity[1] * (_curRotation[0] - _curRotation[3]));
+            }
+            else
+            {
+                rawDx = Config.GyroMouseSensitivity[0] * (_motion.Gyroscope.Z * dt);
+                rawDy = -(Config.GyroMouseSensitivity[1] * (_motion.Gyroscope.Y * dt));
+            }
+
+            if (!float.IsFinite(rawDx) || !float.IsFinite(rawDy))
+            {
+                return;
+            }
+
+            _gyroMouseAccumX += Math.Clamp(rawDx, -120f, 120f);
+            _gyroMouseAccumY += Math.Clamp(rawDy, -120f, 120f);
+
+            var moveX = (int)_gyroMouseAccumX;
+            var moveY = (int)_gyroMouseAccumY;
+            _gyroMouseAccumX -= moveX;
+            _gyroMouseAccumY -= moveY;
+
+            if (moveX != 0 || moveY != 0)
+            {
+                RuntimeContext.InputInjector.MoveMouseBy(moveX, moveY);
+            }
+        }
+        else if (Config.ExtraGyroFeature.StartsWith("joy", StringComparison.OrdinalIgnoreCase))
+        {
+            var main = Other != null && !IsLeft ? Other : this;
+            ref var controlStick = ref (string.Equals(Config.ExtraGyroFeature, "joy_left", StringComparison.OrdinalIgnoreCase)
+                ? ref main._stick
+                : ref main._stick2);
+
+            float dx;
+            float dy;
+            if (Config.UseFilteredMotion)
+            {
+                dx = Config.GyroStickSensitivity[0] * (_curRotation[1] - _curRotation[4]);
+                dy = -(Config.GyroStickSensitivity[1] * (_curRotation[0] - _curRotation[3]));
+            }
+            else
+            {
+                dx = Config.GyroStickSensitivity[0] * (_motion.Gyroscope.Z * dt);
+                dy = -(Config.GyroStickSensitivity[1] * (_motion.Gyroscope.Y * dt));
+            }
+
+            if (float.IsFinite(dx) && float.IsFinite(dy))
+            {
+                controlStick.X = Math.Clamp(controlStick.X / Config.GyroStickReduction + dx, -1.0f, 1.0f);
+                controlStick.Y = Math.Clamp(controlStick.Y / Config.GyroStickReduction + dy, -1.0f, 1.0f);
+            }
+        }
+    }
+
     private void ApplyBattery(in Ns2Protocol.Ns2Input input)
     {
+        var prevBattery = Battery;
+        var prevCharging = Charging;
+
+        var newCharging = Ns2Protocol.IsChargingFromState(input.ChargeState, IsUSB);
+        if (newCharging != prevCharging)
+        {
+            Charging = newCharging;
+            _form.SetCharging(this, Charging);
+        }
+
         if (input.BatteryMillivolts == 0)
         {
             return;
         }
 
-        // Lithium cell ~3.3 V empty .. ~4.2 V full
-        var level = (int)Math.Clamp((input.BatteryMillivolts - 3300) / (float)(4200 - 3300) * 4, 0, 4);
-        Battery = (BatteryLevel)(level * 2);
+        var decoded = Ns2Protocol.DecodeBatteryLevel(input.BatteryMillivolts, IsJoycon);
+        var pct = Ns2Protocol.DecodeBatteryPercent(input.BatteryMillivolts, IsJoycon);
+        if (!_loggedBatteryOnce && decoded != BatteryLevel.Unknown)
+        {
+            _loggedBatteryOnce = true;
+            Log($"Battery telemetry: {input.BatteryMillivolts} mV, chargeState=0x{input.ChargeState:X2} -> {decoded} ({pct}%, charging={Charging})", LogLevel.Debug);
+        }
+
+        var pctChanged = pct >= 0 && (BatteryPercent < 0 || Math.Abs(pct - BatteryPercent) >= 2);
+        if (pctChanged)
+        {
+            BatteryPercent = pct;
+        }
+
+        if (decoded != BatteryLevel.Unknown && (decoded != prevBattery || pctChanged))
+        {
+            Battery = decoded;
+            _form.SetBatteryColor(this, Battery);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1650,9 +1795,9 @@ public class Switch2Device : IControllerDevice
 
     public bool SetLEDByPadID()
     {
-        // Pad ids are 0-based (LED pattern indexes); joined joycons share the
-        // pair's lowest pad id, same as Joycon.SetLEDByPadID.
-        var id = IsJoined && Other != null ? Math.Min(Other.PadId, PadId) : PadId;
+        // Pad ids are 0-based logical player indices; joined joycons share one player number.
+        var id = RuntimeContext.Mgr?.GetLogicalPlayerIndex(this)
+            ?? (IsJoined && Other != null ? Math.Min(Other.PadId, PadId) : PadId);
         return SetLEDByPlayerNum(id);
     }
 

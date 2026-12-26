@@ -15,6 +15,7 @@ public class ControllerConfig : Config
     public string OutputMode = "";
     public ControllerOutputMode? OutputModeOverride;
     public bool EnablePro2Audio = true;
+    public bool EnablePro2AudioMirror = true;
     public bool EnablePro2UsbMic = true;
     public bool AutoSwitchPro2UsbMic = true;
     public float StickLeftDeadzone = 0.15f;
@@ -31,6 +32,7 @@ public class ControllerConfig : Config
     public bool ChangeOrientationDoubleClick = true;
     public bool DragToggle = false;
     public string ExtraGyroFeature = "none";
+    public string GyroTarget = "all";
     public int GyroAnalogSensitivity = 400;
     public bool GyroAnalogSliders = false;
     public bool GyroHoldToggle = true;
@@ -48,6 +50,8 @@ public class ControllerConfig : Config
     public Orientation DoNotRejoin = Orientation.None;
     public bool AutoPowerOff = false;
     public bool AllowCalibration = true;
+    public string CloseBehavior = "ask";
+    public string Language = "auto";
 
     public ControllerConfig(ILogger? logger) : base(logger) { }
 
@@ -61,6 +65,7 @@ public class ControllerConfig : Config
         OutputMode = config.OutputMode;
         OutputModeOverride = config.OutputModeOverride;
         EnablePro2Audio = config.EnablePro2Audio;
+        EnablePro2AudioMirror = config.EnablePro2AudioMirror;
         EnablePro2UsbMic = config.EnablePro2UsbMic;
         AutoSwitchPro2UsbMic = config.AutoSwitchPro2UsbMic;
         StickLeftDeadzone = config.StickLeftDeadzone;
@@ -77,6 +82,7 @@ public class ControllerConfig : Config
         ChangeOrientationDoubleClick = config.ChangeOrientationDoubleClick;
         DragToggle = config.DragToggle;
         ExtraGyroFeature = config.ExtraGyroFeature;
+        GyroTarget = config.GyroTarget;
         GyroAnalogSensitivity = config.GyroAnalogSensitivity;
         GyroAnalogSliders = config.GyroAnalogSliders;
         GyroHoldToggle = config.GyroHoldToggle;
@@ -94,6 +100,8 @@ public class ControllerConfig : Config
         DoNotRejoin = config.DoNotRejoin;
         AutoPowerOff = config.AutoPowerOff;
         AllowCalibration = config.AllowCalibration;
+        CloseBehavior = config.CloseBehavior;
+        Language = config.Language;
     }
 
     public override void Update()
@@ -105,6 +113,7 @@ public class ControllerConfig : Config
         TryUpdateSetting("ShowAsDS4", ref ShowAsDs4);
         TryUpdateSetting("OutputMode", ref OutputMode);
         TryUpdateSetting("EnablePro2Audio", ref EnablePro2Audio);
+        TryUpdateSetting("Pro2AudioMirror", ref EnablePro2AudioMirror);
         TryUpdateSetting("EnablePro2UsbMic", ref EnablePro2UsbMic);
         TryUpdateSetting("AutoSwitchPro2UsbMic", ref AutoSwitchPro2UsbMic);
         TryUpdateSetting("StickLeftDeadzone", ref StickLeftDeadzone);
@@ -121,6 +130,7 @@ public class ControllerConfig : Config
         TryUpdateSetting("ChangeOrientationDoubleClick", ref ChangeOrientationDoubleClick);
         TryUpdateSetting("DragToggle", ref DragToggle);
         TryUpdateSetting("GyroToJoyOrMouse", ref ExtraGyroFeature);
+        TryUpdateSetting("GyroTarget", ref GyroTarget);
         TryUpdateSetting("GyroAnalogSensitivity", ref GyroAnalogSensitivity);
         TryUpdateSetting("GyroAnalogSliders", ref GyroAnalogSliders);
         TryUpdateSetting("GyroHoldToggle", ref GyroHoldToggle);
@@ -138,6 +148,8 @@ public class ControllerConfig : Config
         TryUpdateSetting("DoNotRejoinJoycons", ref DoNotRejoin);
         TryUpdateSetting("AutoPowerOff", ref AutoPowerOff);
         TryUpdateSetting("AllowCalibration", ref AllowCalibration);
+        TryUpdateSetting("CloseBehavior", ref CloseBehavior);
+        TryUpdateSetting("Language", ref Language);
     }
 
     public ControllerOutputMode ResolveGlobalOutputMode()

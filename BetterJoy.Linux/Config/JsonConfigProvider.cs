@@ -54,6 +54,7 @@ public sealed class JsonConfigProvider : IConfigProvider
         ["PurgeWhitelist"] = "false",
         ["HomeLEDOn"] = "true",
         ["GyroToJoyOrMouse"] = "none",
+        ["GyroTarget"] = "all",
         ["UseFilteredIMU"] = "true",
         ["AHRS_beta"] = "0.05",
         ["GyroMouseSensitivity"] = "1200,800",
@@ -66,6 +67,7 @@ public sealed class JsonConfigProvider : IConfigProvider
         ["ShowAsDS4"] = "false",
         ["OutputMode"] = "xbox360",
         ["EnablePro2Audio"] = "true",
+        ["Pro2AudioMirror"] = "true",
         ["EnablePro2UsbMic"] = "true",
         ["AutoSwitchPro2UsbMic"] = "false",
         ["AutoPowerOff"] = "false",
@@ -73,6 +75,8 @@ public sealed class JsonConfigProvider : IConfigProvider
         ["HomeLongPowerOff"] = "true",
         ["ChangeOrientationDoubleClick"] = "true",
         ["DoNotRejoinJoycons"] = "none",
+        ["CloseBehavior"] = "ask",
+        ["Language"] = "auto",
         ["DebugType"] = "none"
     };
 
