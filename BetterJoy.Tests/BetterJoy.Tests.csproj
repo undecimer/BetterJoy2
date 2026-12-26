@@ -17,4 +17,8 @@
         <ProjectReference Include="..\BetterJoy.Core\BetterJoy.Core.csproj" />
         <ProjectReference Include="..\BetterJoy.Linux\BetterJoy.Linux.csproj" />
     </ItemGroup>
+
+    <ItemGroup>
+        <Compile Include="..\BetterJoy.App\UiFrontendSelector.cs" Link="UiFrontendSelector.cs" />
+    </ItemGroup>
 </Project>

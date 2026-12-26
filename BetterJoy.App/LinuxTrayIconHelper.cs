@@ -119,7 +119,7 @@ internal static class LinuxTrayIconHelper
         try { trayIcon.Dispose(); } catch { }
     }
 
-    private static string? ResolveIconThemePath(string iconName)
+    internal static string? ResolveIconThemePath(string iconName)
     {
         var fileName = $"{iconName}.svg";
         var xdgDataHome = Environment.GetEnvironmentVariable("XDG_DATA_HOME");

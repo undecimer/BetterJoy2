@@ -24,6 +24,7 @@
         <PackageReference Include="Avalonia.Desktop" Version="11.2.5" />
         <PackageReference Include="Avalonia.Themes.Fluent" Version="11.2.5" />
         <PackageReference Include="Avalonia.Fonts.Inter" Version="11.2.5" />
+        <PackageReference Include="GirCore.Adw-1" Version="0.8.1" />
     </ItemGroup>
 
     <ItemGroup>
@@ -32,5 +33,7 @@
         <AvaloniaResource Include="..\linux\icons\betterjoy.png" Link="Assets\Icons\betterjoy.png" />
         <AvaloniaResource Include="..\linux\icons\betterjoy-tray-symbolic.png" Link="Assets\Icons\betterjoy-tray-symbolic.png" />
         <Content Include="..\linux\icons\betterjoy-symbolic.svg" Link="icons\betterjoy-symbolic.svg" CopyToOutputDirectory="PreserveNewest" />
+        <EmbeddedResource Include="..\BetterJoy\Icons\*.png" LogicalName="BetterJoy.App.Icons.%(Filename)%(Extension)" />
+        <EmbeddedResource Include="..\linux\icons\betterjoy.png" LogicalName="BetterJoy.App.Icons.betterjoy.png" />
     </ItemGroup>
 </Project>
