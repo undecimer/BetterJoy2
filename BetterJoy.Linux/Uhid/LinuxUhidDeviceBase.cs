@@ -52,6 +52,10 @@ public abstract class LinuxUhidDeviceBase : IDisposable
 
     protected abstract ReadOnlySpan<byte> ReportDescriptor { get; }
 
+    protected virtual void OnDeviceStarted() { }
+
+    protected virtual void OnDeviceOpened() { }
+
     protected virtual void OnOutputReport(ReadOnlySpan<byte> data, byte reportType) { }
 
     protected virtual bool TryHandleGetReport(byte reportNumber, byte reportType, Span<byte> dest, out int written)
@@ -205,6 +209,14 @@ public abstract class LinuxUhidDeviceBase : IDisposable
                 var eventType = BitConverter.ToUInt32(eventBuf, 0);
                 switch (eventType)
                 {
+                    case UHID_START:
+                        OnDeviceStarted();
+                        break;
+
+                    case UHID_OPEN:
+                        OnDeviceOpened();
+                        break;
+
                     case UHID_OUTPUT:
                         if (readBytes >= 4103)
                         {

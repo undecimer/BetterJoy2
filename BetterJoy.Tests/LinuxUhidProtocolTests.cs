@@ -146,12 +146,38 @@ public sealed class LinuxUhidProtocolTests
             HasMotion = true
         };
         Span<byte> ds5Report = stackalloc byte[64];
-        LinuxUhidDualSense.PackInputReport01(in ds5State, 5, 9, ds5Report);
+        LinuxUhidDualSense.PackInputReport01(in ds5State, 5, 9, ds5Report, packetSeq: 0x01020304u);
         Assert.Equal(0x01, ds5Report[0]);
         Assert.Equal(0x20, ds5Report[8] & 0xF0); // Cross
         Assert.Equal(0x04, ds5Report[10] & 0x04); // MicMute
+        Assert.Equal(0x01020304u, BitConverter.ToUInt32(ds5Report.Slice(12, 4))); // rgucPacketSequence
         Assert.Equal((short)123, BitConverter.ToInt16(ds5Report.Slice(16, 2)));
         Assert.Equal((short)8192, BitConverter.ToInt16(ds5Report.Slice(26, 2)));
+        Assert.Equal(0x08, ds5Report[54]); // USB connected (ucConnectState)
+
+        // DualSense output report 0x02 parsing (standard + SDL enhanced_rumble + non-rumble)
+        Span<byte> ds5Out = stackalloc byte[48];
+        ds5Out[0] = 0x02;
+        ds5Out[1] = 0x03;
+        ds5Out[3] = 0x55; // right / small motor
+        ds5Out[4] = 0xAA; // left / large motor
+        Assert.True(LinuxUhidDualSense.TryParseOutputReport02(ds5Out, out var stdFeedback));
+        Assert.Equal((byte)0xAA, stdFeedback.LargeMotor);
+        Assert.Equal((byte)0x55, stdFeedback.SmallMotor);
+
+        ds5Out.Clear();
+        ds5Out[0] = 0x02;
+        ds5Out[3] = 0x22;
+        ds5Out[4] = 0x77;
+        ds5Out[39] = 0x04; // ucEnableBits3 enhanced_rumble
+        Assert.True(LinuxUhidDualSense.TryParseOutputReport02(ds5Out, out var enhFeedback));
+        Assert.Equal((byte)0x77, enhFeedback.LargeMotor);
+        Assert.Equal((byte)0x22, enhFeedback.SmallMotor);
+
+        ds5Out.Clear();
+        ds5Out[0] = 0x02;
+        ds5Out[1] = 0x04; // LED only, no rumble
+        Assert.False(LinuxUhidDualSense.TryParseOutputReport02(ds5Out, out _));
 
         Span<byte> ds4Cal = stackalloc byte[37];
         LinuxUhidDualShock4.BuildCalibrationFeature02(ds4Cal);

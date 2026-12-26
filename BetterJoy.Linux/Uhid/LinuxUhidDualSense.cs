@@ -63,8 +63,20 @@ public sealed class LinuxUhidDualSense : LinuxUhidDeviceBase, IOutputControllerD
         0xC0              // End Collection
     ];
 
+    private readonly object _stateLock = new();
+    private OutputControllerDualSenseInputState _latestState = new()
+    {
+        ThumbLeftX = 128,
+        ThumbLeftY = 128,
+        ThumbRightX = 128,
+        ThumbRightY = 128,
+        DPad = DpadDirection.None,
+        BatteryPercent = 100,
+        HasMotion = true
+    };
     private byte _seq;
     private byte _touchSeq;
+    private uint _packetSeq;
 
     public event Action<RumbleFeedbackEventArgs>? FeedbackReceived;
 
@@ -81,6 +93,10 @@ public sealed class LinuxUhidDualSense : LinuxUhidDeviceBase, IOutputControllerD
 
     protected override ReadOnlySpan<byte> ReportDescriptor => HidReportDescriptor;
 
+    protected override void OnDeviceStarted() => SendCurrentStateReport();
+
+    protected override void OnDeviceOpened() => SendCurrentStateReport();
+
     public bool UpdateInput(OutputControllerDualSenseInputState newState)
     {
         if (!IsConnected())
@@ -89,11 +105,30 @@ public sealed class LinuxUhidDualSense : LinuxUhidDeviceBase, IOutputControllerD
         }
 
         Span<byte> report = stackalloc byte[64];
-        PackInputReport01(in newState, _seq++, _touchSeq++, report);
+        lock (_stateLock)
+        {
+            _latestState = newState;
+            PackInputReport01(in newState, _seq++, _touchSeq++, report, ++_packetSeq);
+        }
         return SendInputReport(report);
     }
 
-    public static void PackInputReport01(in OutputControllerDualSenseInputState s, byte seq, byte touchSeq, Span<byte> dest64)
+    private void SendCurrentStateReport()
+    {
+        if (!IsConnected())
+        {
+            return;
+        }
+
+        Span<byte> report = stackalloc byte[64];
+        lock (_stateLock)
+        {
+            PackInputReport01(in _latestState, _seq++, _touchSeq++, report, ++_packetSeq);
+        }
+        _ = SendInputReport(report);
+    }
+
+    public static void PackInputReport01(in OutputControllerDualSenseInputState s, byte seq, byte touchSeq, Span<byte> dest64, uint packetSeq = 0)
     {
         dest64.Clear();
         dest64[0] = 0x01;
@@ -130,6 +165,8 @@ public sealed class LinuxUhidDualSense : LinuxUhidDeviceBase, IOutputControllerD
         if (s.MicMute) b2 |= 0x04;
         dest64[10] = b2;
 
+        BitConverter.TryWriteBytes(dest64.Slice(12, 4), packetSeq);
+
         if (s.HasMotion)
         {
             BitConverter.TryWriteBytes(dest64.Slice(16, 2), s.GyroX);
@@ -149,7 +186,7 @@ public sealed class LinuxUhidDualSense : LinuxUhidDeviceBase, IOutputControllerD
 
         var battLevel = (byte)Math.Clamp(s.BatteryPercent / 10, 0, 10);
         dest64[53] = (byte)((s.Charging ? 0x10 : 0x00) | battLevel);
-        dest64[54] = 0x01; // Power/battery valid
+        dest64[54] = 0x08; // USB connected (SDL ucConnectState)
     }
 
     public static void BuildCalibrationFeature05(Span<byte> dest41)
@@ -209,11 +246,28 @@ public sealed class LinuxUhidDualSense : LinuxUhidDeviceBase, IOutputControllerD
         return false;
     }
 
+    public static bool TryParseOutputReport02(ReadOnlySpan<byte> data, out RumbleFeedbackEventArgs feedback)
+    {
+        if (data.Length >= 5 && data[0] == 0x02)
+        {
+            var hasStandardRumble = (data[1] & 0x03) != 0;
+            var hasEnhancedRumble = data.Length >= 40 && (data[39] & 0x04) != 0;
+            if (hasStandardRumble || hasEnhancedRumble)
+            {
+                feedback = new RumbleFeedbackEventArgs(LargeMotor: data[4], SmallMotor: data[3]);
+                return true;
+            }
+        }
+
+        feedback = default;
+        return false;
+    }
+
     protected override void OnOutputReport(ReadOnlySpan<byte> data, byte reportType)
     {
-        if (data.Length >= 5 && data[0] == 0x02 && (data[1] & 0x03) != 0)
+        if (TryParseOutputReport02(data, out var feedback))
         {
-            FeedbackReceived?.Invoke(new RumbleFeedbackEventArgs(LargeMotor: data[4], SmallMotor: data[3]));
+            FeedbackReceived?.Invoke(feedback);
         }
     }
 

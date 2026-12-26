@@ -62,6 +62,16 @@ public sealed class LinuxUhidDualShock4 : LinuxUhidDeviceBase, IOutputController
         0xC0              // End Collection
     ];
 
+    private readonly object _stateLock = new();
+    private OutputControllerDualShock4InputState _latestState = new()
+    {
+        ThumbLeftX = 128,
+        ThumbLeftY = 128,
+        ThumbRightX = 128,
+        ThumbRightY = 128,
+        DPad = DpadDirection.None,
+        HasMotion = true
+    };
     private byte _touchSeq;
 
     public event Action<RumbleFeedbackEventArgs>? FeedbackReceived;
@@ -79,6 +89,10 @@ public sealed class LinuxUhidDualShock4 : LinuxUhidDeviceBase, IOutputController
 
     protected override ReadOnlySpan<byte> ReportDescriptor => HidReportDescriptor;
 
+    protected override void OnDeviceStarted() => SendCurrentStateReport();
+
+    protected override void OnDeviceOpened() => SendCurrentStateReport();
+
     public bool UpdateInput(OutputControllerDualShock4InputState newState)
     {
         if (!IsConnected())
@@ -87,8 +101,27 @@ public sealed class LinuxUhidDualShock4 : LinuxUhidDeviceBase, IOutputController
         }
 
         Span<byte> report = stackalloc byte[64];
-        PackInputReport01(in newState, _touchSeq++, report);
+        lock (_stateLock)
+        {
+            _latestState = newState;
+            PackInputReport01(in newState, _touchSeq++, report);
+        }
         return SendInputReport(report);
+    }
+
+    private void SendCurrentStateReport()
+    {
+        if (!IsConnected())
+        {
+            return;
+        }
+
+        Span<byte> report = stackalloc byte[64];
+        lock (_stateLock)
+        {
+            PackInputReport01(in _latestState, _touchSeq++, report);
+        }
+        _ = SendInputReport(report);
     }
 
     public static void PackInputReport01(in OutputControllerDualShock4InputState s, byte touchSeq, Span<byte> dest64)
