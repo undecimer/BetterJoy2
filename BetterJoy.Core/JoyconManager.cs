@@ -1097,7 +1097,10 @@ public class JoyconManager
 
     public void ApplyAllConfigs(bool showErrors = true)
     {
-        foreach (var controller in Controllers)
+        // Snapshot so we don't hold ConcurrentList's lock while controllers
+        // perform virtual gamepad connect/disconnect I/O.
+        IControllerDevice[] snapshot = [.. Controllers];
+        foreach (var controller in snapshot)
         {
             controller.ApplyConfig(showErrors);
             showErrors = false; // only show parsing errors once

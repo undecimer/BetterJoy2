@@ -67,22 +67,30 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
     private readonly Dictionary<string, BitmapImage?> _iconCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly StringBuilder _logBuffer = new();
     private readonly WinForms.NotifyIcon _notifyIcon;
+    private WinForms.ToolStripItem? _trayShowItem;
+    private WinForms.ToolStripItem? _trayQuitItem;
 
     // Header & chrome
+    private readonly WpfTextBlock _defaultOutputLabel;
     private readonly ComboBox _globalOutputCombo;
     private readonly InfoBar _driverInfoBar;
     private readonly List<(string Id, WpfButton Button)> _tabButtons = [];
 
     // Pages
     private readonly FrameworkElement _controllersPage;
-    private readonly FrameworkElement _settingsPage;
-    private readonly FrameworkElement _toolsPage;
+    private readonly ContentControl _settingsPage;
+    private readonly ContentControl _toolsPage;
     private readonly FrameworkElement _logsPage;
 
     // Dynamic widgets
+    private readonly WpfTextBlock _connectedHeaderText;
+    private readonly WpfTextBlock _emptyTitleText;
+    private readonly WpfTextBlock _emptyDescText;
     private readonly WpfTextBlock _controllerCountText;
     private readonly Card _emptyStateCard;
     private readonly StackPanel _controllersStack;
+    private readonly WpfButton _copyLogsBtn;
+    private readonly WpfButton _clearLogsBtn;
     private readonly WpfTextBox _logTextBox;
     private readonly ScrollViewer _logScroller;
 
@@ -157,18 +165,16 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
         navBar.Children.Add(tabs);
 
         var outputRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        outputRow.Children.Add(new WpfTextBlock
+        _defaultOutputLabel = new WpfTextBlock
         {
             Text = L.T("label_default_output") + ":",
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 8, 0),
             Opacity = 0.78
-        });
+        };
+        outputRow.Children.Add(_defaultOutputLabel);
         _globalOutputCombo = new ComboBox { Width = 210, VerticalAlignment = VerticalAlignment.Center };
-        foreach (var (key, tag) in GlobalOutputModes)
-        {
-            _globalOutputCombo.Items.Add(new ComboBoxItem { Content = L.T(key), Tag = tag });
-        }
+        PopulateGlobalOutputComboItems();
         _globalOutputCombo.SelectionChanged += async (_, _) => await OnGlobalOutputChangedAsync();
         outputRow.Children.Add(_globalOutputCombo);
         Grid.SetColumn(outputRow, 1);
@@ -191,10 +197,10 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
         // Pages host
         var host = new Grid { Margin = new Thickness(20, 0, 20, 18) };
         Grid.SetRow(host, 3);
-        _controllersPage = BuildControllersPage(out _controllerCountText, out _emptyStateCard, out _controllersStack);
-        _settingsPage = BuildSettingsPage();
-        _toolsPage = BuildToolsPage();
-        _logsPage = BuildLogsPage(out _logTextBox, out _logScroller);
+        _controllersPage = BuildControllersPage(out _connectedHeaderText, out _emptyTitleText, out _emptyDescText, out _controllerCountText, out _emptyStateCard, out _controllersStack);
+        _settingsPage = new ContentControl { Content = BuildSettingsPage() };
+        _toolsPage = new ContentControl { Content = BuildToolsPage() };
+        _logsPage = BuildLogsPage(out _copyLogsBtn, out _clearLogsBtn, out _logTextBox, out _logScroller);
 
         host.Children.Add(_controllersPage);
         host.Children.Add(_settingsPage);
@@ -210,6 +216,7 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
         {
             _logger.OnMessageLogged += OnMessageLogged;
         }
+        L.LanguageChanged += OnLanguageChanged;
 
         Loaded += OnLoaded;
         ContentRendered += OnContentRendered;
@@ -217,11 +224,78 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
         Closing += OnWindowClosing;
     }
 
+    private void PopulateGlobalOutputComboItems()
+    {
+        var prevLoading = _loadingConfig;
+        _loadingConfig = true;
+        try
+        {
+            var prevTag = (_globalOutputCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+            _globalOutputCombo.Items.Clear();
+            var sel = 0;
+            for (var i = 0; i < GlobalOutputModes.Length; i++)
+            {
+                var (key, tag) = GlobalOutputModes[i];
+                _globalOutputCombo.Items.Add(new ComboBoxItem { Content = L.T(key), Tag = tag });
+                if (prevTag != null && string.Equals(tag, prevTag, StringComparison.OrdinalIgnoreCase))
+                {
+                    sel = i;
+                }
+            }
+            if (prevTag != null)
+            {
+                _globalOutputCombo.SelectedIndex = sel;
+            }
+        }
+        finally
+        {
+            _loadingConfig = prevLoading;
+        }
+    }
+
+    private void OnLanguageChanged()
+    {
+        _ = Dispatcher.BeginInvoke(RefreshLocalization);
+    }
+
+    private void RefreshLocalization()
+    {
+        if (_closing) return;
+
+        foreach (var (id, btn) in _tabButtons)
+        {
+            btn.Content = id switch
+            {
+                "controllers" => L.T("tab_controllers"),
+                "settings" => L.T("tab_settings"),
+                "tools" => L.T("tab_tools"),
+                "logs" => L.T("tab_logs"),
+                _ => btn.Content
+            };
+        }
+
+        _defaultOutputLabel.Text = L.T("label_default_output") + ":";
+        PopulateGlobalOutputComboItems();
+
+        _connectedHeaderText.Text = L.T("label_connected");
+        _emptyTitleText.Text = L.T("empty_title");
+        _emptyDescText.Text = L.T("empty_desc");
+        _copyLogsBtn.Content = L.T("btn_copy_logs");
+        _clearLogsBtn.Content = L.T("btn_clear");
+
+        if (_trayShowItem != null) _trayShowItem.Text = L.T("tray_show");
+        if (_trayQuitItem != null) _trayQuitItem.Text = L.T("tray_quit");
+
+        _settingsPage.Content = BuildSettingsPage();
+        _toolsPage.Content = BuildToolsPage();
+        RebuildControllerCards();
+    }
+
     private WinForms.NotifyIcon CreateTrayIcon()
     {
         var menu = new WinForms.ContextMenuStrip();
-        menu.Items.Add(L.T("tray_show"), null, (_, _) => ShowFromTray());
-        menu.Items.Add(L.T("tray_quit"), null, (_, _) =>
+        _trayShowItem = menu.Items.Add(L.T("tray_show"), null, (_, _) => ShowFromTray());
+        _trayQuitItem = menu.Items.Add(L.T("tray_quit"), null, (_, _) =>
         {
             _forceQuit = true;
             Dispatcher.BeginInvoke(Close);
@@ -274,43 +348,48 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
         }
     }
 
-    private FrameworkElement BuildControllersPage(out WpfTextBlock countText, out Card emptyCard, out StackPanel stack)
+    private FrameworkElement BuildControllersPage(
+        out WpfTextBlock connectedHeaderText,
+        out WpfTextBlock emptyTitleText,
+        out WpfTextBlock emptyDescText,
+        out WpfTextBlock countText,
+        out Card emptyCard,
+        out StackPanel stack)
     {
         var outer = new StackPanel();
         var header = new Grid { Margin = new Thickness(2, 0, 2, 10) };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        header.Children.Add(new WpfTextBlock { Text = L.T("label_connected"), FontSize = 15, FontWeight = FontWeights.SemiBold });
+        connectedHeaderText = new WpfTextBlock { Text = L.T("label_connected"), FontSize = 15, FontWeight = FontWeights.SemiBold };
+        header.Children.Add(connectedHeaderText);
         countText = new WpfTextBlock { Text = ControllerDisplayHelper(0, 0), Opacity = 0.72, VerticalAlignment = VerticalAlignment.Center };
         Grid.SetColumn(countText, 1);
         header.Children.Add(countText);
         outer.Children.Add(header);
 
+        emptyTitleText = new WpfTextBlock
+        {
+            Text = L.T("empty_title"),
+            FontSize = 16,
+            FontWeight = FontWeights.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 0, 0, 6)
+        };
+        emptyDescText = new WpfTextBlock
+        {
+            Text = L.T("empty_desc"),
+            Opacity = 0.75,
+            TextWrapping = TextWrapping.Wrap,
+            TextAlignment = TextAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
         emptyCard = new Card
         {
             Padding = new Thickness(24),
             Content = new StackPanel
             {
                 HorizontalAlignment = HorizontalAlignment.Center,
-                Children =
-                {
-                    new WpfTextBlock
-                    {
-                        Text = L.T("empty_title"),
-                        FontSize = 16,
-                        FontWeight = FontWeights.SemiBold,
-                        HorizontalAlignment = HorizontalAlignment.Center,
-                        Margin = new Thickness(0, 0, 0, 6)
-                    },
-                    new WpfTextBlock
-                    {
-                        Text = L.T("empty_desc"),
-                        Opacity = 0.75,
-                        TextWrapping = TextWrapping.Wrap,
-                        TextAlignment = TextAlignment.Center,
-                        HorizontalAlignment = HorizontalAlignment.Center
-                    }
-                }
+                Children = { emptyTitleText, emptyDescText }
             }
         };
         outer.Children.Add(emptyCard);
@@ -364,28 +443,46 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
     {
         if (key is "DebugType" or "GyroToJoyOrMouse" or "DoNotRejoinJoycons" or "SticksShape" or "OutputMode" or "CloseBehavior" or "Language")
         {
-            var combo = new ComboBox { Width = 190 };
-            var items = key switch
+            var combo = new ComboBox { Width = 210 };
+            List<(string Label, string Tag)> items = key switch
             {
-                "DebugType" => Enum.GetValues<Joycon.DebugType>().Select(e => e.ToString().ToLowerInvariant()).ToList(),
-                "GyroToJoyOrMouse" => ["none", "joy_left", "joy_right", "mouse"],
-                "DoNotRejoinJoycons" => Enum.GetValues<Joycon.Orientation>().Select(e => e.ToString().ToLowerInvariant()).ToList(),
-                "SticksShape" => Enum.GetValues<Joycon.StickShape>().Select(e => e.ToString().ToLowerInvariant()).ToList(),
-                "OutputMode" => ["xbox360", "switchpro", "dualsense", "ds4", "none"],
-                "CloseBehavior" => ["ask", "tray", "quit"],
-                "Language" => L.SupportedLanguages.Select(l => l.Code).ToList(),
+                "DebugType" => Enum.GetValues<Joycon.DebugType>().Select(e => (e.ToString().ToLowerInvariant(), e.ToString().ToLowerInvariant())).ToList(),
+                "GyroToJoyOrMouse" =>
+                [
+                    (L.T("gyro_none"), "none"),
+                    (L.T("gyro_joy_left"), "joy_left"),
+                    (L.T("gyro_joy_right"), "joy_right"),
+                    (L.T("gyro_mouse"), "mouse")
+                ],
+                "DoNotRejoinJoycons" => Enum.GetValues<Joycon.Orientation>().Select(e => (e.ToString().ToLowerInvariant(), e.ToString().ToLowerInvariant())).ToList(),
+                "SticksShape" => Enum.GetValues<Joycon.StickShape>().Select(e => (e.ToString().ToLowerInvariant(), e.ToString().ToLowerInvariant())).ToList(),
+                "OutputMode" =>
+                [
+                    (L.T("mode_xbox360"), "xbox360"),
+                    (L.T("mode_switchpro"), "switchpro"),
+                    (L.T("mode_dualsense"), "dualsense"),
+                    (L.T("mode_ds4"), "ds4"),
+                    (L.T("mode_none"), "none")
+                ],
+                "CloseBehavior" =>
+                [
+                    (L.T("close_opt_ask"), "ask"),
+                    (L.T("close_opt_tray"), "tray"),
+                    (L.T("close_opt_quit"), "quit")
+                ],
+                "Language" => L.SupportedLanguages.Select(l => (l.NativeName, l.Code)).ToList(),
                 _ => []
             };
             var sel = 0;
             for (var i = 0; i < items.Count; i++)
             {
-                combo.Items.Add(items[i]);
-                if (string.Equals(items[i], value, StringComparison.OrdinalIgnoreCase)) sel = i;
+                combo.Items.Add(new ComboBoxItem { Content = items[i].Label, Tag = items[i].Tag });
+                if (string.Equals(items[i].Tag, value, StringComparison.OrdinalIgnoreCase)) sel = i;
             }
             combo.SelectedIndex = sel;
             combo.SelectionChanged += async (_, _) =>
             {
-                if (_loadingConfig || combo.SelectedItem is not string chosen) return;
+                if (_loadingConfig || combo.SelectedItem is not ComboBoxItem item || item.Tag is not string chosen) return;
                 await SaveAppSettingAsync(key, chosen);
                 if (key == "OutputMode")
                 {
@@ -423,7 +520,7 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
     {
         var stack = new StackPanel();
 
-        var reassignBtn = new Wpf.Ui.Controls.Button { Content = "Open Remapper" };
+        var reassignBtn = new Wpf.Ui.Controls.Button { Content = L.T("btn_open_remapper") };
         reassignBtn.Click += (_, _) =>
         {
             using var mapForm = new Reassign();
@@ -432,7 +529,7 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
         };
         stack.Children.Add(MakeCardRow("Button / Action Remapping", "Configure global keyboard/mouse actions and button overrides", reassignBtn));
 
-        var thirdPartyBtn = new Wpf.Ui.Controls.Button { Content = "Manage Devices" };
+        var thirdPartyBtn = new Wpf.Ui.Controls.Button { Content = L.T("btn_manage_devices") };
         thirdPartyBtn.Click += (_, _) =>
         {
             using var dlg = new _3rdPartyControllers();
@@ -440,31 +537,31 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
         };
         stack.Children.Add(MakeCardRow("3rd-Party Controllers", "Register non-standard HID controllers with custom VID/PID", thirdPartyBtn));
 
-        var vigemBtn = new Wpf.Ui.Controls.Button { Content = "Install ViGEmBus" };
+        var vigemBtn = new Wpf.Ui.Controls.Button { Content = L.T("btn_install_vigembus") };
         vigemBtn.Click += (_, _) => LaunchBundledInstaller(@"Drivers\ViGEmBus_1.22.0_x64_x86_arm64.exe");
         stack.Children.Add(MakeCardRow("ViGEmBus Driver", "Required for Xbox 360 and DualShock 4 virtual controller output", vigemBtn));
 
-        var hidHideBtn = new Wpf.Ui.Controls.Button { Content = "Install HidHide" };
+        var hidHideBtn = new Wpf.Ui.Controls.Button { Content = L.T("btn_install_hidhide") };
         hidHideBtn.Click += (_, _) => LaunchBundledInstaller(@"Drivers\HidHide_1.5.230_x64.exe");
         stack.Children.Add(MakeCardRow("HidHide Driver", "Hides physical Nintendo controllers to prevent double input", hidHideBtn));
 
-        var repoBtn = new Wpf.Ui.Controls.Button { Content = "Open GitHub" };
+        var repoBtn = new Wpf.Ui.Controls.Button { Content = L.T("btn_open_github") };
         repoBtn.Click += (_, _) => OpenUrl("https://github.com/undecimer/BetterJoy2");
         stack.Children.Add(MakeCardRow("BetterJoy2 Repository", "Documentation, updates, and issue tracker", repoBtn));
 
         return new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     }
 
-    private FrameworkElement BuildLogsPage(out WpfTextBox logBox, out ScrollViewer scroller)
+    private FrameworkElement BuildLogsPage(out WpfButton copyBtn, out WpfButton clearBtn, out WpfTextBox logBox, out ScrollViewer scroller)
     {
         var grid = new Grid();
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
         var bar = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 0, 0, 8) };
-        var copyBtn = new Wpf.Ui.Controls.Button { Content = "Copy Logs", Margin = new Thickness(0, 0, 8, 0) };
+        copyBtn = new Wpf.Ui.Controls.Button { Content = L.T("btn_copy_logs"), Margin = new Thickness(0, 0, 8, 0) };
         copyBtn.Click += (_, _) => Clipboard.SetText(_logBuffer.ToString());
-        var clearBtn = new Wpf.Ui.Controls.Button { Content = "Clear" };
+        clearBtn = new Wpf.Ui.Controls.Button { Content = L.T("btn_clear") };
         clearBtn.Click += (_, _) =>
         {
             _logBuffer.Clear();
@@ -640,16 +737,22 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
             FontWeight = FontWeights.SemiBold
         });
         var lvl1 = _batteryLevels.TryGetValue(controller.PadId, out var l1) ? l1 : controller.Battery;
-        string subtitle;
+        var subtitleParts = new List<string> { controller.IsUSB ? "USB" : "BLE" };
         if (isPair && secondary != null)
         {
             var lvl2 = _batteryLevels.TryGetValue(secondary.PadId, out var l2) ? l2 : secondary.Battery;
-            subtitle = $"L: {FormatDeviceBattery(controller, lvl1)} · R: {FormatDeviceBattery(secondary, lvl2)}";
+            subtitleParts.Add($"L: {FormatDeviceBattery(controller, lvl1)} · R: {FormatDeviceBattery(secondary, lvl2)}");
         }
         else
         {
-            subtitle = $"{FormatDeviceBattery(controller, lvl1)} · {controller.SerialOrMac}";
+            subtitleParts.Add(FormatDeviceBattery(controller, lvl1));
+            subtitleParts.Add(controller.SerialOrMac);
         }
+        if (controller.IsHeadsetConnected || (secondary?.IsHeadsetConnected ?? false))
+        {
+            subtitleParts.Add(L.T("label_headset"));
+        }
+        var subtitle = string.Join(" · ", subtitleParts);
         titleStack.Children.Add(new WpfTextBlock
         {
             Text = subtitle,
@@ -714,15 +817,15 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
             if (PerControllerModes[i].Mode == controller.OutputModeOverride) selIdx = i;
         }
         modeCombo.SelectedIndex = selIdx;
-        modeCombo.SelectionChanged += (_, _) =>
+        modeCombo.SelectionChanged += async (_, _) =>
         {
             if (modeCombo.SelectedItem is not ComboBoxItem item) return;
             var modeOverride = item.Tag as ControllerOutputMode?;
             try
             {
-                controller.SetOutputModeOverride(modeOverride);
+                await Task.Run(() => controller.SetOutputModeOverride(modeOverride));
                 AppendLog($"[P{playerNum}] Output mode set to {modeOverride?.ToDisplayName() ?? "Default (global)"}.");
-                _ = CheckDriverReadinessAsync();
+                await CheckDriverReadinessAsync();
             }
             catch (Exception ex)
             {
@@ -869,7 +972,7 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
             configFile.Save(ConfigurationSaveMode.Modified);
             ConfigurationManager.RefreshSection(configFile.AppSettings.SectionInformation.Name);
             _formConfig.Update();
-            await Program.ApplyConfig();
+            await Task.Run(() => Program.ApplyConfig());
             AppendLog($"Applied setting: {key} = {value}");
         }
         catch (Exception ex)
@@ -954,6 +1057,7 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
         IsEnabled = false;
 
         _logger?.Log("Closing...");
+        L.LanguageChanged -= OnLanguageChanged;
         SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         if (_logger != null) _logger.OnMessageLogged -= OnMessageLogged;
         _calibration.Cancel();
@@ -1060,18 +1164,20 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
 
     private static string GetSettingHint(string key) => key switch
     {
-        "OutputMode" => "Global virtual controller mode (xbox360, switchpro, dualsense, ds4, none)",
-        "GyroToJoyOrMouse" => "Map gyroscope input to mouse or analog stick",
-        "GyroTarget" => "Controller for Gyro to Mouse / Stick ('p1', 'all', or Serial/MAC)",
+        "OutputMode" => L.T("section_output_desc"),
+        "GyroToJoyOrMouse" => L.T("set_gyro_mode"),
+        "GyroTarget" => L.T("set_gyro_target_sub"),
         "EnableJoycon2OpticalMouse" => L.T("set_optical_mouse_sub"),
         "CloseBehavior" => L.T("set_close_behavior_sub"),
         "Language" => L.T("set_language_sub"),
         "Pro2AudioMirror" => L.T("set_pro2_mirror_sub"),
-        "MotionServer" => "Enable Cemuhook DSU motion UDP server",
+        "EnablePro2UsbMic" => L.T("set_pro2_mic_sub"),
+        "AutoSwitchPro2UsbMic" => L.T("set_auto_mic_sub"),
+        "MotionServer" => L.T("set_motion_sub"),
         "UseHIDHide" => "Hide physical Switch controllers via HidHide",
-        "EnableRumble" => "Forward game rumble/force feedback to controllers",
-        "SwapAB" => "Swap A/B face buttons (Xbox layout)",
-        "SwapXY" => "Swap X/Y face buttons (Xbox layout)",
+        "EnableRumble" => L.T("set_rumble_sub"),
+        "SwapAB" => L.T("set_swap_ab_sub"),
+        "SwapXY" => L.T("set_swap_xy_sub"),
         _ => string.Empty
     };
 
@@ -1145,6 +1251,9 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
     }
 
     public void SetCharging(IControllerDevice controller, bool charging)
+        => _ = Dispatcher.BeginInvoke(RebuildControllerCards);
+
+    public void SetHeadsetConnected(IControllerDevice controller, bool connected)
         => _ = Dispatcher.BeginInvoke(RebuildControllerCards);
 
     public void Tooltip(string msg)

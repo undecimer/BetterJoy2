@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterJoy.Logging;
@@ -6,6 +7,65 @@ using Viiper.Client;
 using Viiper.Client.Types;
 
 namespace BetterJoy.Controller.Mapping.Viiper;
+
+/// <summary>
+/// Wraps a stream with a single already-read leading byte so callers can
+/// await the first byte asynchronously (with cancellation) before delegating
+/// the rest of a packet to a synchronous <see cref="BinaryReader"/> parser.
+/// </summary>
+internal sealed class PrefixedReadStream(byte firstByte, Stream inner) : Stream
+{
+    private bool _hasFirst = true;
+
+    public override bool CanRead => true;
+    public override bool CanSeek => false;
+    public override bool CanWrite => false;
+    public override long Length => throw new NotSupportedException();
+    public override long Position
+    {
+        get => throw new NotSupportedException();
+        set => throw new NotSupportedException();
+    }
+
+    public override int Read(byte[] buffer, int offset, int count)
+    {
+        if (count <= 0) return 0;
+        if (_hasFirst)
+        {
+            buffer[offset] = firstByte;
+            _hasFirst = false;
+            return 1;
+        }
+        return inner.Read(buffer, offset, count);
+    }
+
+    public override int Read(Span<byte> buffer)
+    {
+        if (buffer.IsEmpty) return 0;
+        if (_hasFirst)
+        {
+            buffer[0] = firstByte;
+            _hasFirst = false;
+            return 1;
+        }
+        return inner.Read(buffer);
+    }
+
+    public override int ReadByte()
+    {
+        if (_hasFirst)
+        {
+            _hasFirst = false;
+            return firstByte;
+        }
+        return inner.ReadByte();
+    }
+
+    public override void Flush() { }
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+}
 
 /// <summary>
 /// Manages a shared lazy connection to a local VIIPER server (default 127.0.0.1:3242),

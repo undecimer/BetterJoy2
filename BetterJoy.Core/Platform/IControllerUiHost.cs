@@ -21,5 +21,6 @@ public interface IControllerUiHost
 
     void SetBatteryColor(IControllerDevice controller, BatteryLevel batteryLevel);
     void SetCharging(IControllerDevice controller, bool charging);
+    void SetHeadsetConnected(IControllerDevice controller, bool connected) { }
     void Tooltip(string msg);
 }

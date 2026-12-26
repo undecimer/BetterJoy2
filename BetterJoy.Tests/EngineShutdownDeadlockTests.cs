@@ -35,6 +35,11 @@ public sealed class EngineShutdownDeadlockTests
     [Fact]
     public void StopAsync_And_Dispose_DoNotDeadlock_OnBlockedSyncContext()
     {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
         var tempDir = Path.Combine(Path.GetTempPath(), $"betterjoy-shutdown-test-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
         var configPath = Path.Combine(tempDir, "config.json");

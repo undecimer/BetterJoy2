@@ -48,6 +48,7 @@ public interface IControllerDevice
     ConcurrentList<SticksData> CalibrationStickDatas { get; }
 
     bool IsPro { get; }
+    bool IsHeadsetConnected => false;
     bool IsSNES { get; }
     bool IsNES { get; }
     bool IsFamicomI { get; }

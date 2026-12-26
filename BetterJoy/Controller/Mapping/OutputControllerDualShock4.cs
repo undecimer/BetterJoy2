@@ -6,13 +6,14 @@ namespace BetterJoy.Controller.Mapping;
 
 public class OutputControllerDualShock4 : IOutputControllerDualShock4
 {
+    private readonly object _lock = new();
     private readonly IDualShock4Controller? _controller;
     private readonly byte[] _rawReportEx = new byte[63];
 
     private OutputControllerDualShock4InputState _currentState;
 
     private byte _touchPacketCounter;
-    private bool _connected = false;
+    private volatile bool _connected = false;
 
     public OutputControllerDualShock4()
     {
@@ -63,36 +64,51 @@ public class OutputControllerDualShock4 : IOutputControllerDualShock4
 
     public void Connect()
     {
-        if (_controller == null)
+        lock (_lock)
         {
-            return;
-        }
+            if (_controller == null || _connected)
+            {
+                return;
+            }
 
-        _controller.Connect();
-        _connected = true;
+            _controller.Connect();
+            _currentState = default;
+            _connected = true;
+        }
     }
 
     public void Disconnect()
     {
-        _connected = false;
-
-        try
+        lock (_lock)
         {
-            _controller?.Disconnect();
+            if (!_connected)
+            {
+                return;
+            }
+
+            _connected = false;
+
+            try
+            {
+                _controller?.Disconnect();
+            }
+            catch { } // nothing we can do, might not be connected in the first place
         }
-        catch { } // nothing we can do, might not be connected in the first place
     }
 
     public bool UpdateInput(OutputControllerDualShock4InputState newState)
     {
-        if (!_connected || _currentState.IsEqual(newState))
+        lock (_lock)
         {
-            return false;
+            if (!_connected || _currentState.IsEqual(newState))
+            {
+                return false;
+            }
+
+            DoUpdateInput(newState);
+
+            return true;
         }
-
-        DoUpdateInput(newState);
-
-        return true;
     }
 
     private void DoUpdateInput(OutputControllerDualShock4InputState newState)

@@ -21,6 +21,7 @@ public sealed class ViiperOutputControllerSwitchPro : IOutputControllerSwitchPro
     private readonly object _lock = new();
 
     private ViiperDevice? _device;
+    private CancellationTokenSource? _readCts;
     private uint _busId;
     private string? _devId;
     private volatile bool _connected;
@@ -48,9 +49,12 @@ public sealed class ViiperOutputControllerSwitchPro : IOutputControllerSwitchPro
                 .GetAwaiter()
                 .GetResult();
 
-            dev.OnOutput = HandleOutputAsync;
+            var readCts = new CancellationTokenSource();
+            var ct = readCts.Token;
+            dev.OnOutput = stream => HandleOutputAsync(stream, ct);
             dev.OnDisconnect = () => _connected = false;
 
+            _readCts = readCts;
             _device = dev;
             _busId = busId;
             _devId = devId;
@@ -61,6 +65,7 @@ public sealed class ViiperOutputControllerSwitchPro : IOutputControllerSwitchPro
     public void Disconnect()
     {
         ViiperDevice? dev;
+        CancellationTokenSource? readCts;
         uint busId;
         string? devId;
 
@@ -69,17 +74,37 @@ public sealed class ViiperOutputControllerSwitchPro : IOutputControllerSwitchPro
             if (!_connected && _device == null) return;
             _connected = false;
             dev = _device;
+            readCts = _readCts;
             busId = _busId;
             devId = _devId;
             _device = null;
+            _readCts = null;
             _devId = null;
         }
 
-        try { dev?.Dispose(); } catch { }
+        // Cancel async output wait FIRST so ViiperDevice.ReadLoopAsync exits
+        // immediately instead of blocking forever in synchronous recv().
+        try { readCts?.Cancel(); } catch { }
+
         if (!string.IsNullOrEmpty(devId))
         {
-            _ = ViiperConnectionHub.RemoveDeviceAsync(busId, devId);
+            try
+            {
+                Task.Run(() => ViiperConnectionHub.RemoveDeviceAsync(busId, devId)).Wait(500);
+            }
+            catch { }
         }
+
+        if (dev != null)
+        {
+            var disposeTask = Task.Run(() =>
+            {
+                try { dev.Dispose(); } catch { }
+            });
+            try { disposeTask.Wait(500); } catch { }
+        }
+
+        try { readCts?.Dispose(); } catch { }
     }
 
     public bool UpdateInput(OutputControllerSwitchProInputState s)
@@ -128,15 +153,39 @@ public sealed class ViiperOutputControllerSwitchPro : IOutputControllerSwitchPro
             Gyroz = s.GyroZ
         };
 
-        _ = dev.SendAsync(payload, CancellationToken.None);
+        _ = SendPayloadSafeAsync(dev, payload);
         return true;
     }
 
-    private Task HandleOutputAsync(Stream stream)
+    private static async Task SendPayloadSafeAsync(ViiperDevice dev, Ns2proInput payload)
     {
         try
         {
-            using var reader = new BinaryReader(stream, System.Text.Encoding.UTF8, leaveOpen: true);
+            await dev.SendAsync(payload, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Ignore transient/disconnect write errors
+        }
+    }
+
+    private async Task HandleOutputAsync(Stream stream, CancellationToken ct)
+    {
+        var firstByte = new byte[1];
+        var read = await stream.ReadAsync(firstByte.AsMemory(), ct).ConfigureAwait(false);
+        if (read == 0)
+        {
+            throw new EndOfStreamException("VIIPER Switch Pro output stream closed.");
+        }
+
+        try
+        {
+            if (stream.CanTimeout)
+            {
+                stream.ReadTimeout = 500;
+            }
+            using var prefixed = new PrefixedReadStream(firstByte[0], stream);
+            using var reader = new BinaryReader(prefixed, System.Text.Encoding.UTF8, leaveOpen: true);
             var output = Ns2proOutput.Read(reader);
             var rumble = SwitchHdRumbleStereo.Neutral;
             if ((output.Flags & (byte)Output.FlagRumble) != 0)
@@ -153,11 +202,14 @@ public sealed class ViiperOutputControllerSwitchPro : IOutputControllerSwitchPro
             byte? ledMask = (output.Flags & (byte)Output.FlagLED) != 0 ? output.Playerledmask : null;
             FeedbackReceived?.Invoke(new SwitchProFeedbackEventArgs(rumble, ledMask));
         }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
         catch
         {
             // Ignore truncated/shutdown output packets
         }
-        return Task.CompletedTask;
     }
 
     public void Dispose()

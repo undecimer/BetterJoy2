@@ -6,11 +6,12 @@ namespace BetterJoy.Controller.Mapping;
 
 public class OutputControllerXbox360 : IOutputControllerXbox360
 {
+    private readonly object _lock = new();
     private readonly IXbox360Controller? _xboxController;
 
     private OutputControllerXbox360InputState _currentState;
 
-    private bool _connected = false;
+    private volatile bool _connected = false;
 
     public OutputControllerXbox360()
     {
@@ -54,14 +55,17 @@ public class OutputControllerXbox360 : IOutputControllerXbox360
 
     public bool UpdateInput(OutputControllerXbox360InputState newState)
     {
-        if (!_connected || _currentState.IsEqual(newState))
+        lock (_lock)
         {
-            return false;
+            if (!_connected || _currentState.IsEqual(newState))
+            {
+                return false;
+            }
+
+            DoUpdateInput(newState);
+
+            return true;
         }
-
-        DoUpdateInput(newState);
-
-        return true;
     }
 
     public bool IsConnected()
@@ -71,24 +75,36 @@ public class OutputControllerXbox360 : IOutputControllerXbox360
 
     public void Connect()
     {
-        if (_xboxController == null)
+        lock (_lock)
         {
-            return;
-        }
+            if (_xboxController == null || _connected)
+            {
+                return;
+            }
 
-        _xboxController.Connect();
-        _connected = true;
+            _xboxController.Connect();
+            _currentState = default;
+            _connected = true;
+        }
     }
 
     public void Disconnect()
     {
-        _connected = false;
-
-        try
+        lock (_lock)
         {
-            _xboxController?.Disconnect();
+            if (!_connected)
+            {
+                return;
+            }
+
+            _connected = false;
+
+            try
+            {
+                _xboxController?.Disconnect();
+            }
+            catch { } // nothing we can do, might not be connected in the first place
         }
-        catch { } // nothing we can do, might not be connected in the first place
     }
 
     private void DoUpdateInput(OutputControllerXbox360InputState newState)

@@ -19,6 +19,7 @@ public sealed class ViiperOutputControllerDualSense : IOutputControllerDualSense
     private readonly object _lock = new();
 
     private ViiperDevice? _device;
+    private CancellationTokenSource? _readCts;
     private uint _busId;
     private string? _devId;
     private volatile bool _connected;
@@ -46,9 +47,12 @@ public sealed class ViiperOutputControllerDualSense : IOutputControllerDualSense
                 .GetAwaiter()
                 .GetResult();
 
-            dev.OnOutput = HandleOutputAsync;
+            var readCts = new CancellationTokenSource();
+            var ct = readCts.Token;
+            dev.OnOutput = stream => HandleOutputAsync(stream, ct);
             dev.OnDisconnect = () => _connected = false;
 
+            _readCts = readCts;
             _device = dev;
             _busId = busId;
             _devId = devId;
@@ -59,6 +63,7 @@ public sealed class ViiperOutputControllerDualSense : IOutputControllerDualSense
     public void Disconnect()
     {
         ViiperDevice? dev;
+        CancellationTokenSource? readCts;
         uint busId;
         string? devId;
 
@@ -67,17 +72,39 @@ public sealed class ViiperOutputControllerDualSense : IOutputControllerDualSense
             if (!_connected && _device == null) return;
             _connected = false;
             dev = _device;
+            readCts = _readCts;
             busId = _busId;
             devId = _devId;
             _device = null;
+            _readCts = null;
             _devId = null;
         }
 
-        try { dev?.Dispose(); } catch { }
+        // Cancel async output wait FIRST so ViiperDevice.ReadLoopAsync exits
+        // immediately instead of blocking forever in synchronous recv().
+        try { readCts?.Cancel(); } catch { }
+
         if (!string.IsNullOrEmpty(devId))
         {
-            _ = ViiperConnectionHub.RemoveDeviceAsync(busId, devId);
+            try
+            {
+                Task.Run(() => ViiperConnectionHub.RemoveDeviceAsync(busId, devId)).Wait(500);
+            }
+            catch { }
         }
+
+        if (dev != null)
+        {
+            // Dispose on a background thread with a short bounded wait so a
+            // sluggish socket teardown can never hang callers or UI threads.
+            var disposeTask = Task.Run(() =>
+            {
+                try { dev.Dispose(); } catch { }
+            });
+            try { disposeTask.Wait(500); } catch { }
+        }
+
+        try { readCts?.Dispose(); } catch { }
     }
 
     public bool UpdateInput(OutputControllerDualSenseInputState s)
@@ -142,15 +169,39 @@ public sealed class ViiperOutputControllerDualSense : IOutputControllerDualSense
             Accelz = s.AccelZ
         };
 
-        _ = dev.SendAsync(payload, CancellationToken.None);
+        _ = SendPayloadSafeAsync(dev, payload);
         return true;
     }
 
-    private Task HandleOutputAsync(Stream stream)
+    private static async Task SendPayloadSafeAsync(ViiperDevice dev, DualsenseInput payload)
     {
         try
         {
-            using var reader = new BinaryReader(stream, System.Text.Encoding.UTF8, leaveOpen: true);
+            await dev.SendAsync(payload, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Ignore transient/disconnect write errors
+        }
+    }
+
+    private async Task HandleOutputAsync(Stream stream, CancellationToken ct)
+    {
+        var firstByte = new byte[1];
+        var read = await stream.ReadAsync(firstByte.AsMemory(), ct).ConfigureAwait(false);
+        if (read == 0)
+        {
+            throw new EndOfStreamException("VIIPER DualSense output stream closed.");
+        }
+
+        try
+        {
+            if (stream.CanTimeout)
+            {
+                stream.ReadTimeout = 500;
+            }
+            using var prefixed = new PrefixedReadStream(firstByte[0], stream);
+            using var reader = new BinaryReader(prefixed, System.Text.Encoding.UTF8, leaveOpen: true);
             var output = DualsenseOutput.Read(reader);
             if ((output.Updateflags1 & (byte)Update.Flag1Rumble) != 0 ||
                 (output.Updateflags3 & (byte)Update.Flag3ImprovedRumble) != 0)
@@ -158,11 +209,14 @@ public sealed class ViiperOutputControllerDualSense : IOutputControllerDualSense
                 FeedbackReceived?.Invoke(new RumbleFeedbackEventArgs(output.Rumblelarge, output.Rumblesmall));
             }
         }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
         catch
         {
             // Ignore truncated/shutdown output packets
         }
-        return Task.CompletedTask;
     }
 
     public void Dispose()

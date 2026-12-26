@@ -275,7 +275,7 @@ internal sealed class Switch2AudioStreamer : ISwitch2AudioBridge
         }
         finally
         {
-            StopLoopbackCapture(ref loopback.Capture);
+            StopLoopbackCapture(ref loopback.Capture, ref loopback.Device);
             if (timerActive)
             {
                 _ = NativeMethods.timeEndPeriod(1);
@@ -339,6 +339,7 @@ internal sealed class Switch2AudioStreamer : ISwitch2AudioBridge
 
     private sealed class BleLoopbackState
     {
+        public MMDevice? Device;
         public WasapiCapture? Capture;
         public volatile string? EndpointId;
         public volatile bool Stopped;
@@ -346,23 +347,26 @@ internal sealed class Switch2AudioStreamer : ISwitch2AudioBridge
 
     private void StartOrRefreshLoopbackCapture(BleLoopbackState state, ShortRingBuffer ring)
     {
+        MMDevice? defaultEndpoint = null;
         try
         {
             using var enumerator = new MMDeviceEnumerator();
             if (!enumerator.HasDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia))
             {
-                StopLoopbackCapture(ref state.Capture);
+                StopLoopbackCapture(ref state.Capture, ref state.Device);
                 state.EndpointId = null;
                 return;
             }
 
-            using var defaultEndpoint = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+            defaultEndpoint = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
             if (state.Capture != null && !state.Stopped && defaultEndpoint.ID == state.EndpointId)
             {
+                defaultEndpoint.Dispose();
+                defaultEndpoint = null;
                 return;
             }
 
-            StopLoopbackCapture(ref state.Capture);
+            StopLoopbackCapture(ref state.Capture, ref state.Device);
             ring.Clear();
 
             state.EndpointId = defaultEndpoint.ID;
@@ -379,14 +383,17 @@ internal sealed class Switch2AudioStreamer : ISwitch2AudioBridge
             };
             cap.RecordingStopped += (_, _) => state.Stopped = true;
             cap.StartRecording();
+            state.Device = defaultEndpoint;
+            defaultEndpoint = null;
             state.Capture = cap;
 
-            _log($"BLE audio capturing default playback endpoint: {defaultEndpoint.FriendlyName} ({mixFormat.SampleRate} Hz, {mixFormat.Channels} ch).", LogLevel.Debug);
+            _log($"BLE audio capturing default playback endpoint: {state.Device.FriendlyName} ({mixFormat.SampleRate} Hz, {mixFormat.Channels} ch).", LogLevel.Debug);
         }
         catch (Exception e)
         {
+            defaultEndpoint?.Dispose();
             _log($"Loopback capture refresh error: {e.Message}", LogLevel.Debug);
-            StopLoopbackCapture(ref state.Capture);
+            StopLoopbackCapture(ref state.Capture, ref state.Device);
             state.EndpointId = null;
         }
     }
@@ -397,6 +404,8 @@ internal sealed class Switch2AudioStreamer : ISwitch2AudioBridge
 
     private sealed class UsbRenderState
     {
+        public MMDevice? SourceDevice;
+        public MMDevice? TargetDevice;
         public WasapiCapture? Capture;
         public WasapiOut? Output;
         public string? BridgedSourceId;
@@ -503,68 +512,84 @@ internal sealed class Switch2AudioStreamer : ISwitch2AudioBridge
             return;
         }
 
-        using var pro2Endpoint = FindPro2Endpoint(enumerator, DataFlow.Render);
-        if (pro2Endpoint == null)
+        MMDevice? pro2Endpoint = null;
+        MMDevice? defaultEndpoint = null;
+        try
         {
-            StopUsbBridge(state);
-            state.ReportedNativeDefault = false;
-            if (!state.WaitingLogged)
+            pro2Endpoint = FindPro2Endpoint(enumerator, DataFlow.Render);
+            if (pro2Endpoint == null)
             {
-                _log("Waiting for Windows USB Audio endpoint (Switch 2 Pro Controller)...", LogLevel.Debug);
-                LogAvailableEndpoints(enumerator, DataFlow.Render);
-                state.WaitingLogged = true;
+                StopUsbBridge(state);
+                state.ReportedNativeDefault = false;
+                if (!state.WaitingLogged)
+                {
+                    _log("Waiting for Windows USB Audio endpoint (Switch 2 Pro Controller)...", LogLevel.Debug);
+                    LogAvailableEndpoints(enumerator, DataFlow.Render);
+                    state.WaitingLogged = true;
+                }
+                return;
             }
-            return;
-        }
 
-        state.WaitingLogged = false;
-        EnsureRenderEndpointUnmuted(pro2Endpoint);
+            state.WaitingLogged = false;
+            EnsureRenderEndpointUnmuted(pro2Endpoint);
 
-        if (!mirrorSystemAudio)
-        {
-            StopUsbBridge(state);
-            state.ReportedNativeDefault = false;
-            return;
-        }
-
-        if (!enumerator.HasDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia))
-        {
-            StopUsbBridge(state);
-            return;
-        }
-
-        using var defaultEndpoint = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
-
-        // Avoid loopback onto the controller itself when Windows default output
-        // is already set to Switch 2 Pro Controller.
-        if (string.Equals(defaultEndpoint.ID, pro2Endpoint.ID, StringComparison.OrdinalIgnoreCase))
-        {
-            StopUsbBridge(state);
-            if (!state.ReportedNativeDefault)
+            if (!mirrorSystemAudio)
             {
-                _log($"USB Audio active directly via Windows default device ({pro2Endpoint.FriendlyName}).", LogLevel.Info);
-                state.ReportedNativeDefault = true;
+                StopUsbBridge(state);
+                state.ReportedNativeDefault = false;
+                return;
             }
-            return;
+
+            if (!enumerator.HasDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia))
+            {
+                StopUsbBridge(state);
+                return;
+            }
+
+            defaultEndpoint = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+
+            // Avoid loopback onto the controller itself when Windows default output
+            // is already set to Switch 2 Pro Controller.
+            if (string.Equals(defaultEndpoint.ID, pro2Endpoint.ID, StringComparison.OrdinalIgnoreCase))
+            {
+                StopUsbBridge(state);
+                if (!state.ReportedNativeDefault)
+                {
+                    _log($"USB Audio active directly via Windows default device ({pro2Endpoint.FriendlyName}).", LogLevel.Info);
+                    state.ReportedNativeDefault = true;
+                }
+                return;
+            }
+
+            state.ReportedNativeDefault = false;
+            var needsRestart = state.Capture == null ||
+                state.Output == null ||
+                state.CaptureStopped ||
+                !string.Equals(state.BridgedSourceId, defaultEndpoint.ID, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(state.BridgedTargetId, pro2Endpoint.ID, StringComparison.OrdinalIgnoreCase);
+
+            if (!needsRestart)
+            {
+                return;
+            }
+
+            StopUsbBridge(state);
+            StartUsbBridge(defaultEndpoint, pro2Endpoint, out state.Capture, out state.Output, () => state.CaptureStopped = true);
+            state.SourceDevice = defaultEndpoint;
+            state.TargetDevice = pro2Endpoint;
+            state.BridgedSourceId = defaultEndpoint.ID;
+            state.BridgedTargetId = pro2Endpoint.ID;
+            var srcName = defaultEndpoint.FriendlyName;
+            var dstName = pro2Endpoint.FriendlyName;
+            defaultEndpoint = null;
+            pro2Endpoint = null;
+            _log($"USB Audio bridging '{srcName}' -> '{dstName}'.", LogLevel.Info);
         }
-
-        state.ReportedNativeDefault = false;
-        var needsRestart = state.Capture == null ||
-            state.Output == null ||
-            state.CaptureStopped ||
-            !string.Equals(state.BridgedSourceId, defaultEndpoint.ID, StringComparison.OrdinalIgnoreCase) ||
-            !string.Equals(state.BridgedTargetId, pro2Endpoint.ID, StringComparison.OrdinalIgnoreCase);
-
-        if (!needsRestart)
+        finally
         {
-            return;
+            defaultEndpoint?.Dispose();
+            pro2Endpoint?.Dispose();
         }
-
-        StopUsbBridge(state);
-        StartUsbBridge(defaultEndpoint, pro2Endpoint, out state.Capture, out state.Output, () => state.CaptureStopped = true);
-        state.BridgedSourceId = defaultEndpoint.ID;
-        state.BridgedTargetId = pro2Endpoint.ID;
-        _log($"USB Audio bridging '{defaultEndpoint.FriendlyName}' -> '{pro2Endpoint.FriendlyName}'.", LogLevel.Info);
     }
 
     private void UpdateUsbCaptureMic(
@@ -958,7 +983,7 @@ internal sealed class Switch2AudioStreamer : ISwitch2AudioBridge
 
     private static void StopUsbBridge(UsbRenderState state)
     {
-        StopLoopbackCapture(ref state.Capture);
+        StopLoopbackCapture(ref state.Capture, ref state.SourceDevice);
         if (state.Output != null)
         {
             try
@@ -973,6 +998,15 @@ internal sealed class Switch2AudioStreamer : ISwitch2AudioBridge
             catch { }
             state.Output = null;
         }
+        if (state.TargetDevice != null)
+        {
+            try
+            {
+                state.TargetDevice.Dispose();
+            }
+            catch { }
+            state.TargetDevice = null;
+        }
         state.BridgedSourceId = null;
         state.BridgedTargetId = null;
         state.CaptureStopped = false;
@@ -980,22 +1014,36 @@ internal sealed class Switch2AudioStreamer : ISwitch2AudioBridge
 
     private static void StopLoopbackCapture(ref WasapiCapture? capture)
     {
-        if (capture == null)
+        MMDevice? unused = null;
+        StopLoopbackCapture(ref capture, ref unused);
+    }
+
+    private static void StopLoopbackCapture(ref WasapiCapture? capture, ref MMDevice? device)
+    {
+        if (capture != null)
         {
-            return;
+            try
+            {
+                capture.StopRecording();
+            }
+            catch { }
+            try
+            {
+                capture.Dispose();
+            }
+            catch { }
+            capture = null;
         }
 
-        try
+        if (device != null)
         {
-            capture.StopRecording();
+            try
+            {
+                device.Dispose();
+            }
+            catch { }
+            device = null;
         }
-        catch { }
-        try
-        {
-            capture.Dispose();
-        }
-        catch { }
-        capture = null;
     }
 
     // ------------------------------------------------------------------

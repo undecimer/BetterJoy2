@@ -373,6 +373,7 @@ public class Switch2Device : IControllerDevice
     private void OnHeadsetStateChanged(object? sender, bool connected)
     {
         UpdateAudioStreamer();
+        _form?.SetHeadsetConnected(this, connected);
     }
 
     private void UpdateAudioStreamer()

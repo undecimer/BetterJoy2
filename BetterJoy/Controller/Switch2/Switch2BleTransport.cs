@@ -198,7 +198,14 @@ internal sealed class Switch2BleTransport : ISwitch2Transport
 
         if (_productId == Ns2Protocol.PidPro2)
         {
-            Log($"Pro 2 BLE audio characteristics: audioOut={_audioOutputChar != null}, audioCmd={_audioCommandChar != null}.");
+            var pdu = _service?.Session?.MaxPduSize ?? 0;
+            var outDesc = _audioOutputChar != null
+                ? $"0x{_audioOutputChar.AttributeHandle:X4} ({_audioOutputChar.CharacteristicProperties})"
+                : "none";
+            var cmdDesc = _audioCommandChar != null
+                ? $"0x{_audioCommandChar.AttributeHandle:X4} ({_audioCommandChar.CharacteristicProperties})"
+                : "none";
+            Log($"Pro 2 BLE audio characteristics: audioOut={outDesc}, audioCmd={cmdDesc}, MaxPduSize={pdu}.");
         }
 
         if (_productId == Ns2Protocol.PidGameCubeNso)
@@ -585,7 +592,12 @@ internal sealed class Switch2BleTransport : ISwitch2Transport
                 payload.AsBuffer(), writeOption);
             using var reg = ct.Register(op.Cancel);
             var result = await op;
-            return result.Status == GattCommunicationStatus.Success;
+            if (result.Status != GattCommunicationStatus.Success)
+            {
+                Log($"Audio write non-success on 0x{characteristic.AttributeHandle:X4} ({writeOption}, {payload.Length}B): {result.Status}, protoErr={result.ProtocolError}.");
+                return false;
+            }
+            return true;
         }
         catch (Exception e)
         {

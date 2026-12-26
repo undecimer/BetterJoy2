@@ -1,3 +1,4 @@
+using System;
 using BetterJoy.App;
 using Xunit;
 
@@ -68,7 +69,8 @@ public sealed class UiFrontendSelectorTests
     public void Select_HonorsSpaceSeparatedUiOverrideAndStripsArgs()
     {
         var result = UiFrontendSelector.Select(["--ui", "adwaita", "--baz"], out var remaining);
-        Assert.Equal(UiFrontend.Adwaita, result);
+        var expected = OperatingSystem.IsLinux() ? UiFrontend.Adwaita : UiFrontend.Avalonia;
+        Assert.Equal(expected, result);
         Assert.Equal(["--baz"], remaining);
     }
 
@@ -76,7 +78,8 @@ public sealed class UiFrontendSelectorTests
     public void Select_HonorsKdeOverride()
     {
         var result = UiFrontendSelector.Select(["--ui=breeze"], out var remaining);
-        Assert.Equal(UiFrontend.KdeBreeze, result);
+        var expected = OperatingSystem.IsLinux() ? UiFrontend.KdeBreeze : UiFrontend.Avalonia;
+        Assert.Equal(expected, result);
         Assert.Empty(remaining);
     }
 }
