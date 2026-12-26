@@ -351,7 +351,16 @@ public class Switch2Device : IControllerDevice
 
         try
         {
+            _transport.InputReportReceived -= OnInputReport;
+            _transport.LinkDropped -= OnLinkDropped;
             _transport.HeadsetStateChanged -= OnHeadsetStateChanged;
+        }
+        catch { }
+
+        DisconnectViGEm();
+
+        try
+        {
             _audioStreamer?.Dispose();
             _transport.StopAsync().GetAwaiter().GetResult();
             _transport.Dispose();
@@ -1681,10 +1690,10 @@ public class Switch2Device : IControllerDevice
 
     public void DisconnectViGEm()
     {
-        OutXbox.Disconnect();
-        OutDs4.Disconnect();
-        OutDualSense.Disconnect();
-        OutSwitchPro.Disconnect();
+        try { OutXbox.Disconnect(); } catch { }
+        try { OutDs4.Disconnect(); } catch { }
+        try { OutDualSense.Disconnect(); } catch { }
+        try { OutSwitchPro.Disconnect(); } catch { }
     }
 
     public void SetOutputModeOverride(ControllerOutputMode? modeOverride, bool persist = true)

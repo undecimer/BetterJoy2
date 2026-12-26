@@ -1,10 +1,15 @@
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Numerics;
+using System.Threading;
+using System.Threading.Tasks;
 using BetterJoy.App;
 using BetterJoy.Config;
 using BetterJoy.Controller;
+using BetterJoy.Controller.Mapping;
 using BetterJoy.Controller.Switch2;
+using BetterJoy.Hardware.Data;
 using BetterJoy.Hardware.SubCommand;
 using BetterJoy.Linux;
 using BetterJoy.Linux.Uhid;
@@ -365,6 +370,106 @@ public sealed class Rc2FeaturesTests
             Settings.SettingsPath = origPath;
             tempDir.Delete(recursive: true);
         }
+    }
+
+    [Fact]
+    public void Switch2Device_Detach_DisconnectsActiveVirtualControllers()
+    {
+        var origFactory = RuntimeContext.GamepadFactory;
+        var fakeXbox = new TrackingXbox360();
+        try
+        {
+            RuntimeContext.GamepadFactory = new TrackingGamepadFactory(fakeXbox);
+            using var transport = new StubSwitch2Transport();
+            var device = new Switch2Device(
+                logger: null,
+                form: new NullUiHost(),
+                transport: transport,
+                path: "ble://78818c1e03f3",
+                serial: "78818c1e03f3",
+                isUsb: false,
+                padId: 0,
+                type: Joycon.ControllerType.Pro2);
+
+            device.ConnectViGEm();
+            Assert.True(device.OutXbox.IsConnected());
+
+            device.Detach();
+
+            Assert.False(device.OutXbox.IsConnected());
+            Assert.True(fakeXbox.DisconnectCount >= 1);
+            Assert.True(transport.Stopped);
+            Assert.True(transport.Disposed);
+        }
+        finally
+        {
+            RuntimeContext.GamepadFactory = origFactory;
+        }
+    }
+
+    private sealed class TrackingXbox360 : IOutputControllerXbox360
+    {
+        private bool _connected;
+        public int DisconnectCount { get; private set; }
+        public event Action<RumbleFeedbackEventArgs>? FeedbackReceived { add { } remove { } }
+        public bool IsConnected() => _connected;
+        public void Connect() => _connected = true;
+        public void Disconnect()
+        {
+            DisconnectCount++;
+            _connected = false;
+        }
+        public bool UpdateInput(OutputControllerXbox360InputState newState) => _connected;
+    }
+
+    private sealed class TrackingGamepadFactory(TrackingXbox360 xbox) : IVirtualGamepadFactory
+    {
+        public IOutputControllerXbox360 CreateXbox360(ushort? vendorId = null, ushort? productId = null, string? name = null, string? mac = null) => xbox;
+        public IOutputControllerDualShock4 CreateDualShock4(ushort? vendorId = null, ushort? productId = null, string? name = null, string? mac = null) => new NullOutputControllerDualShock4();
+    }
+
+    private sealed class NullUiHost : IControllerUiHost
+    {
+        public bool AllowCalibration => false;
+        public short[]? ActiveCalibrationMotionData(string serNum) => null;
+        public ushort[]? ActiveCaliSticksData(string serNum) => null;
+        public void AddController(IControllerDevice controller) { }
+        public void RemoveController(IControllerDevice controller) { }
+        public void JoinJoycon(IControllerDevice controller, IControllerDevice other) { }
+        public void SplitJoycon(IControllerDevice controller, IControllerDevice other) { }
+        public void SetBatteryColor(IControllerDevice controller, BatteryLevel batteryLevel) { }
+        public void SetCharging(IControllerDevice controller, bool charging) { }
+        public void Tooltip(string msg) { }
+    }
+
+    private sealed class StubSwitch2Transport : ISwitch2Transport
+    {
+        public bool Stopped { get; private set; }
+        public bool Disposed { get; private set; }
+        public event EventHandler<byte[]>? InputReportReceived { add { } remove { } }
+        public event EventHandler? LinkDropped { add { } remove { } }
+        public event EventHandler<bool>? HeadsetStateChanged { add { } remove { } }
+        public bool IsUsb => false;
+        public bool SupportsBleAudio => false;
+        public bool HasHeadsetJackDetect => true;
+        public bool IsHeadsetConnected => false;
+        public ushort ProductId => Ns2Protocol.PidPro2;
+        public byte[] Mac { get; } = [0x78, 0x81, 0x8C, 0x1E, 0x03, 0xF3];
+        public Task ConnectAsync(CancellationToken ct) => Task.CompletedTask;
+        public Task PairHostAsync(byte[] hostMac, CancellationToken ct) => Task.CompletedTask;
+        public Task<byte[]> SendCommandAsync(byte command, byte subcommand, ReadOnlyMemory<byte> data, CancellationToken ct) => Task.FromResult(Array.Empty<byte>());
+        public Task<byte[]> ReadMemoryAsync(int length, uint address, CancellationToken ct) => Task.FromResult(new byte[length]);
+        public void SetRumble(bool on) { }
+        public Task SetPlayerLedAsync(int padId, CancellationToken ct) => Task.CompletedTask;
+        public Task<bool> WriteBleAudioCommandAsync(byte[] payload, CancellationToken ct) => Task.FromResult(false);
+        public Task<bool> WriteBleAudioOutputAsync(byte[] payload, CancellationToken ct) => Task.FromResult(false);
+        public Task ReinitializeUsbAudioAsync(CancellationToken ct) => Task.CompletedTask;
+        public Task StopAsync()
+        {
+            Stopped = true;
+            return Task.CompletedTask;
+        }
+        public void Dispose() => Disposed = true;
     }
 
     private static bool ContainsColorApprox(byte[] rgba, byte r, byte g, byte b, int tol)
