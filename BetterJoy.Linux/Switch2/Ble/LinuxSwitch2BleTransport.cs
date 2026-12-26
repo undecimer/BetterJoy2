@@ -16,6 +16,7 @@ namespace BetterJoy.Linux.Switch2.Ble;
 public sealed class LinuxSwitch2BleTransport : ISwitch2Transport
 {
     private const int CommandTimeoutMs = 2000;
+    private const int InitCommandTimeoutMs = 280;
 
     private sealed class PendingCommand(byte command, byte sub, TaskCompletionSource<byte[]> tcs)
     {
@@ -247,7 +248,7 @@ public sealed class LinuxSwitch2BleTransport : ISwitch2Transport
             var (command, sub, data) = seq[i];
             try
             {
-                await SendCommandAsync(command, sub, data, ct);
+                await SendCommandAsync(command, sub, data, InitCommandTimeoutMs, ct);
                 consecutiveFailures = 0;
             }
             catch (Exception e)
@@ -275,7 +276,10 @@ public sealed class LinuxSwitch2BleTransport : ISwitch2Transport
         Log("Host pairing complete.", LogLevel.Info);
     }
 
-    public async Task<byte[]> SendCommandAsync(byte command, byte subcommand, ReadOnlyMemory<byte> data, CancellationToken ct)
+    public Task<byte[]> SendCommandAsync(byte command, byte subcommand, ReadOnlyMemory<byte> data, CancellationToken ct)
+        => SendCommandAsync(command, subcommand, data, CommandTimeoutMs, ct);
+
+    private async Task<byte[]> SendCommandAsync(byte command, byte subcommand, ReadOnlyMemory<byte> data, int timeoutMs, CancellationToken ct)
     {
         var att = _att;
         if (att is not { IsConnected: true })
@@ -295,7 +299,7 @@ public sealed class LinuxSwitch2BleTransport : ISwitch2Transport
             }
 
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(CommandTimeoutMs);
+            timeoutCts.CancelAfter(timeoutMs);
             await using (timeoutCts.Token.Register(() => tcs.TrySetCanceled()))
             {
                 return await tcs.Task;

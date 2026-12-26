@@ -70,7 +70,9 @@ public static class ControllerIconRenderer
         }
         else
         {
-            DrawProGamepad(buf, width, height, body, button, accent, outline);
+            var isPro2 = t.Contains("Pro2", StringComparison.OrdinalIgnoreCase);
+            var isGameCube = t.Contains("GameCube", StringComparison.OrdinalIgnoreCase);
+            DrawProGamepad(buf, width, height, body, button, accent, outline, isPro2, isGameCube);
         }
 
         if (charging)
@@ -233,45 +235,240 @@ public static class ControllerIconRenderer
         }
     }
 
-    private static void DrawProGamepad(byte[] buf, int w, int h, Rgba body, Rgba button, Rgba accent, Rgba outline)
+    private static void DrawProGamepad(byte[] buf, int w, int h, Rgba body, Rgba button, Rgba accent, Rgba outline, bool isPro2, bool isGameCube)
     {
+        var s = MathF.Min(w, h);
         var cx = w * 0.5f;
-        var cy = h * 0.44f;
+        var cy = h * 0.50f;
+        var isLightShell = body.Luminance > 0.55f;
 
-        // Left & right angled grips
-        var gripCol = Rgba.Blend(body, accent, 0.35f);
-        FillCapsule(buf, w, h, cx - w * 0.24f, cy + h * 0.08f, cx - w * 0.34f, cy + h * 0.34f, w * 0.13f, gripCol);
-        FillCapsule(buf, w, h, cx + w * 0.24f, cy + h * 0.08f, cx + w * 0.34f, cy + h * 0.34f, w * 0.13f, gripCol);
+        // Integrated shoulder bumper caps tucked smoothly behind the upper shell
+        var shoulderBase = isPro2
+            ? Rgba.Blend(accent, new Rgba(0xEC, 0xEF, 0xF4), 0.25f)
+            : Rgba.Blend(body, new Rgba(0xFF, 0xFF, 0xFF), isLightShell ? -0.08f : 0.14f);
+        if (isPro2)
+        {
+            // Keep shoulder caps subtly darker than the pearl-silver crown deck
+            shoulderBase = Rgba.Blend(shoulderBase, new Rgba(0x9A, 0xA0, 0xAA), 0.30f);
+        }
+        else if (isLightShell)
+        {
+            shoulderBase = Rgba.Blend(body, new Rgba(0x18, 0x1A, 0x1E), 0.18f);
+        }
 
-        // Main shell
-        FillRoundedRect(buf, w, h, cx, cy, w * 0.66f, h * 0.44f, h * 0.17f, body);
-        StrokeRoundedRect(buf, w, h, cx, cy, w * 0.66f, h * 0.44f, h * 0.17f, 1.1f, outline);
+        FillRoundedRect(buf, w, h, cx - 0.200f * s, cy - 0.252f * s, 0.142f * s, 0.056f * s, 0.026f * s, shoulderBase);
+        FillRoundedRect(buf, w, h, cx + 0.200f * s, cy - 0.252f * s, 0.142f * s, 0.056f * s, 0.026f * s, shoulderBase);
 
-        // Shoulders
-        var shoulder = Rgba.Blend(body, new Rgba(0xFF, 0xFF, 0xFF), 0.14f);
-        FillRoundedRect(buf, w, h, cx - w * 0.20f, cy - h * 0.23f, w * 0.19f, h * 0.07f, 2f, shoulder);
-        FillRoundedRect(buf, w, h, cx + w * 0.20f, cy - h * 0.23f, w * 0.19f, h * 0.07f, 2f, shoulder);
+        // Precompute shell palette colors
+        var topHighlight = Rgba.Blend(body, new Rgba(0xFF, 0xFF, 0xFF), isLightShell ? 0.10f : 0.13f);
+        var lowerShade = Rgba.Blend(body, new Rgba(0x0B, 0x0D, 0x10), isLightShell ? 0.18f : 0.30f);
+        var gripSleeve = isPro2
+            ? Rgba.Blend(body, new Rgba(0x0A, 0x0C, 0x10), 0.20f)
+            : Rgba.Blend(body, new Rgba(0x14, 0x16, 0x1A), isLightShell ? 0.16f : 0.45f);
+        var pro2Deck = Rgba.Blend(accent, new Rgba(0xEC, 0xEF, 0xF4), 0.25f);
+        var pro2DeckShade = Rgba.Blend(pro2Deck, new Rgba(0xB8, 0xBE, 0xC8), 0.35f);
+        var aaWidth = 1.0f / s;
+        var rimThickness = 1.05f / s;
+        var rimColor = isLightShell ? new Rgba(0x20, 0x24, 0x2B, 175) : new Rgba(0xFF, 0xFF, 0xFF, 52);
 
-        // Sticks
-        var stickCol = button.Luminance > 0.7f ? new Rgba(0x16, 0x18, 0x1C) : button;
-        FillCircle(buf, w, h, cx - w * 0.18f, cy - h * 0.04f, w * 0.095f, stickCol);
-        FillCircle(buf, w, h, cx + w * 0.10f, cy + h * 0.09f, w * 0.09f, stickCol);
+        // 2x2 sub-pixel supersampled smooth-SDF sculpted Pro Controller shell
+        float[] subOff = [0.25f, 0.75f];
+        for (var y = 0; y < h; y++)
+        {
+            for (var x = 0; x < w; x++)
+            {
+                float accR = 0f, accG = 0f, accB = 0f, accA = 0f;
+                for (var sy = 0; sy < 2; sy++)
+                {
+                    var py = y + subOff[sy];
+                    var ny = (py - cy) / s;
+                    for (var sx = 0; sx < 2; sx++)
+                    {
+                        var px = x + subOff[sx];
+                        var nx = (px - cx) / s;
+                        var ax = MathF.Abs(nx);
 
-        // D-pad
-        var dCol = Rgba.Blend(button, body, 0.35f);
-        FillRoundedRect(buf, w, h, cx - w * 0.10f, cy + h * 0.09f, w * 0.12f, w * 0.04f, 1f, dCol);
-        FillRoundedRect(buf, w, h, cx - w * 0.10f, cy + h * 0.09f, w * 0.04f, w * 0.12f, 1f, dCol);
+                        var d = EvalProShellSdf(ax, ny);
+                        if (d >= aaWidth * 0.65f)
+                        {
+                            continue;
+                        }
 
-        // ABXY buttons
-        var abxyX = cx + w * 0.20f;
-        var abxyY = cy - h * 0.04f;
-        var r = w * 0.032f;
-        var off = w * 0.068f;
-        FillCircle(buf, w, h, abxyX, abxyY - off, r, button);
-        FillCircle(buf, w, h, abxyX, abxyY + off, r, button);
-        FillCircle(buf, w, h, abxyX - off, abxyY, r, button);
-        FillCircle(buf, w, h, abxyX + off, abxyY, r, button);
+                        var cov = Math.Clamp(0.5f - d / aaWidth, 0f, 1f);
+                        if (cov <= 0.001f)
+                        {
+                            continue;
+                        }
+
+                        // Soft vertical matte 3D lighting across the unified shell
+                        var vT = Math.Clamp((ny + 0.26f) / 0.56f, 0f, 1f);
+                        var shellCol = Rgba.Blend(topHighlight, lowerShade, vT * 0.85f);
+
+                        // Subtle rounded specular sheen near upper center
+                        var domeGlow = Math.Clamp(1.0f - MathF.Sqrt(ax * ax * 3.8f + (ny + 0.16f) * (ny + 0.16f) * 9.0f), 0f, 1f);
+                        shellCol = Rgba.Blend(shellCol, new Rgba(0xFF, 0xFF, 0xFF), domeGlow * (isLightShell ? 0.06f : 0.055f));
+
+                        // Grip contour shading / Switch 1 Pro two-tone grip sleeves (sits cleanly outside controls)
+                        var seam = ax - 0.228f - (ny + 0.02f) * 0.24f;
+                        if (seam > -0.028f && !isGameCube)
+                        {
+                            var gripBlend = Math.Clamp((seam + 0.028f) / 0.036f, 0f, 1f);
+                            var targetGrip = Rgba.Blend(gripSleeve, new Rgba(0x00, 0x00, 0x00), vT * 0.22f);
+                            shellCol = Rgba.Blend(shellCol, targetGrip, isPro2 ? gripBlend * 0.48f : gripBlend * 0.86f);
+                        }
+
+                        // Pro Controller 2 signature pearl-silver upper bumper deck masked cleanly inside shell
+                        if (isPro2)
+                        {
+                            var deckBottom = -0.194f + 0.22f * ax * ax;
+                            if (ny < deckBottom + 0.018f && ax < 0.305f)
+                            {
+                                var deckYMask = Math.Clamp((deckBottom + 0.010f - ny) / 0.018f, 0f, 1f);
+                                var deckXMask = Math.Clamp((0.302f - ax) / 0.038f, 0f, 1f);
+                                var deckMask = deckYMask * deckXMask;
+                                var deckT = Math.Clamp((ny + 0.265f) / 0.095f, 0f, 1f);
+                                var deckCol = Rgba.Blend(pro2Deck, pro2DeckShade, deckT);
+                                shellCol = Rgba.Blend(shellCol, deckCol, deckMask * 0.96f);
+                            }
+                        }
+
+                        // Crisp outer rim highlight only (zero internal seams crossing grips)
+                        float pr = shellCol.R, pg = shellCol.G, pb = shellCol.B;
+                        if (d > -rimThickness * 1.4f && d < rimThickness * 0.5f)
+                        {
+                            var rimT = Math.Clamp(1.0f - MathF.Abs(d + rimThickness * 0.45f) / (rimThickness * 0.95f), 0f, 1f);
+                            var ra = (rimColor.A / 255f) * rimT;
+                            pr = pr * (1f - ra) + rimColor.R * ra;
+                            pg = pg * (1f - ra) + rimColor.G * ra;
+                            pb = pb * (1f - ra) + rimColor.B * ra;
+                        }
+
+                        accR += pr * cov;
+                        accG += pg * cov;
+                        accB += pb * cov;
+                        accA += cov;
+                    }
+                }
+
+                if (accA > 0.001f)
+                {
+                    var avgA = accA * 0.25f;
+                    var finalCol = new Rgba(
+                        (byte)Math.Clamp(MathF.Round(accR / accA), 0, 255),
+                        (byte)Math.Clamp(MathF.Round(accG / accA), 0, 255),
+                        (byte)Math.Clamp(MathF.Round(accB / accA), 0, 255),
+                        (byte)Math.Clamp(MathF.Round(avgA * 255f), 0, 255));
+                    BlendPixel(buf, w, h, x, y, finalCol);
+                }
+            }
+        }
+
+        // Left & Right concave analog sticks with recessed wells and metallic rim rings
+        DrawProAnalogStick(buf, w, h, cx - 0.172f * s, cy - 0.082f * s, s, isPro2, isGameCube);
+        DrawProAnalogStick(buf, w, h, cx + 0.095f * s, cy + 0.042f * s, s, isPro2, isGameCube);
+
+        // Crisp beveled cross D-pad
+        var dpadX = cx - 0.098f * s;
+        var dpadY = cy + 0.042f * s;
+        var dpadSpan = 0.112f * s;
+        var dpadArm = 0.038f * s;
+        var dpadWell = new Rgba(0x14, 0x16, 0x1B, 220);
+        var dpadCol = button.Luminance > 0.45f
+            ? Rgba.Blend(button, new Rgba(0x4A, 0x50, 0x5C), 0.45f)
+            : new Rgba(0x6E, 0x75, 0x82);
+        var dpadHighlight = Rgba.Blend(dpadCol, new Rgba(0xFF, 0xFF, 0xFF), 0.20f);
+        FillRoundedRect(buf, w, h, dpadX, dpadY + 0.6f, dpadSpan + 1.0f, dpadArm + 1.0f, 1.0f, dpadWell);
+        FillRoundedRect(buf, w, h, dpadX, dpadY + 0.6f, dpadArm + 1.0f, dpadSpan + 1.0f, 1.0f, dpadWell);
+        FillRoundedRect(buf, w, h, dpadX, dpadY, dpadSpan, dpadArm, 0.8f, dpadCol);
+        FillRoundedRect(buf, w, h, dpadX, dpadY, dpadArm, dpadSpan, 0.8f, dpadCol);
+        FillCircle(buf, w, h, dpadX, dpadY, dpadArm * 0.28f, dpadHighlight);
+
+        // Clean ABXY diamond cluster
+        var abxyX = cx + 0.176f * s;
+        var abxyY = cy - 0.082f * s;
+        var btnOff = 0.052f * s;
+        var btnR = 0.024f * s;
+        var faceBase = button.Luminance < 0.55f ? Rgba.Blend(button, new Rgba(0xE8, 0xEC, 0xF2), 0.55f) : button;
+        var btnWell = new Rgba(0x12, 0x14, 0x18, 225);
+        var colX = faceBase;
+        var colY = faceBase;
+        var colA = isGameCube ? new Rgba(0x2C, 0xC8, 0x66) : faceBase;
+        var colB = isGameCube ? new Rgba(0xEF, 0x44, 0x44) : faceBase;
+
+        DrawProFaceButton(buf, w, h, abxyX, abxyY - btnOff, btnR, colX, btnWell); // X (top)
+        DrawProFaceButton(buf, w, h, abxyX - btnOff, abxyY, btnR, colY, btnWell); // Y (left)
+        DrawProFaceButton(buf, w, h, abxyX + btnOff, abxyY, btnR, colA, btnWell); // A (right)
+        DrawProFaceButton(buf, w, h, abxyX, abxyY + btnOff, btnR, colB, btnWell); // B (bottom)
+
+        // Subtle center micro-buttons: -, +, Capture, Home, and Pro 2 C button
+        var microCol = isLightShell ? new Rgba(0x2E, 0x33, 0x3C, 220) : new Rgba(0x88, 0x90, 0x9D, 215);
+        var homeCol = isLightShell ? new Rgba(0x3A, 0x40, 0x4A, 235) : new Rgba(0x6E, 0x76, 0x84, 235);
+        var mpY = cy - 0.132f * s;
+        FillRoundedRect(buf, w, h, cx - 0.062f * s, mpY, 0.032f * s, MathF.Max(1.1f, 0.014f * s), 0.6f, microCol);
+        FillRoundedRect(buf, w, h, cx + 0.062f * s, mpY, 0.032f * s, MathF.Max(1.1f, 0.014f * s), 0.6f, microCol);
+        FillRoundedRect(buf, w, h, cx + 0.062f * s, mpY, MathF.Max(1.1f, 0.014f * s), 0.032f * s, 0.6f, microCol);
+
+        var chY = cy - 0.082f * s;
+        FillRoundedRect(buf, w, h, cx - 0.036f * s, chY, 0.026f * s, 0.026f * s, 0.8f, microCol);
+        FillCircle(buf, w, h, cx + 0.036f * s, chY, 0.016f * s, homeCol);
+        FillCircle(buf, w, h, cx + 0.036f * s, chY, 0.009f * s, Rgba.Blend(homeCol, new Rgba(0x10, 0x12, 0x16), 0.45f));
+
+        if (isPro2)
+        {
+            FillRoundedRect(buf, w, h, cx, cy - 0.040f * s, 0.028f * s, 0.028f * s, 0.008f * s, Rgba.Blend(microCol, new Rgba(0xC8, 0xCE, 0xD8), 0.35f));
+        }
     }
+
+    private static void DrawProAnalogStick(byte[] buf, int w, int h, float sx, float sy, float s, bool isPro2, bool isGameCube)
+    {
+        var wellR = 0.072f * s;
+        var rimR = 0.058f * s;
+        var capR = 0.045f * s;
+        FillCircle(buf, w, h, sx, sy, wellR, new Rgba(0x14, 0x16, 0x1B, 255));
+        var rimCol = isGameCube
+            ? new Rgba(0x4E, 0x54, 0x62, 255)
+            : isPro2 ? new Rgba(0x3C, 0x42, 0x4D, 255) : new Rgba(0x38, 0x3E, 0x48, 255);
+        FillCircle(buf, w, h, sx, sy, rimR, rimCol);
+        FillCircle(buf, w, h, sx, sy, capR, new Rgba(0x20, 0x24, 0x2C, 255));
+        // Subtle concave top edge highlight
+        FillCircle(buf, w, h, sx, sy - 0.005f * s, capR * 0.62f, new Rgba(0x2A, 0x2F, 0x39, 175));
+    }
+
+    private static void DrawProFaceButton(byte[] buf, int w, int h, float bx, float by, float r, Rgba face, Rgba well)
+    {
+        FillCircle(buf, w, h, bx, by + 0.45f, r * 1.18f, well);
+        FillCircle(buf, w, h, bx, by, r, face);
+        FillCircle(buf, w, h, bx, by - r * 0.24f, r * 0.55f, Rgba.Blend(face, new Rgba(0xFF, 0xFF, 0xFF), 0.22f) with { A = 120 });
+    }
+
+    private static float EvalProShellSdf(float ax, float ny)
+    {
+        var dBody = SdRoundedBox(ax, ny + 0.068f, 0.280f, 0.195f, 0.130f);
+        var dGrip = SdTaperedCapsule(ax, ny, 0.242f, -0.088f, 0.124f, 0.328f, 0.232f, 0.084f);
+        var d = SmoothMin(dBody, dGrip, 0.062f);
+        var dArch = -(MathF.Sqrt(ax * ax + (ny - 0.300f) * (ny - 0.300f)) - 0.172f);
+        return SmoothMax(d, dArch, 0.042f);
+    }
+
+    private static float SdTaperedCapsule(float px, float py, float ax, float ay, float ra, float bx, float by, float rb)
+    {
+        var bax = bx - ax;
+        var bay = by - ay;
+        var denom = MathF.Max(bax * bax + bay * bay, 0.0001f);
+        var t = Math.Clamp(((px - ax) * bax + (py - ay) * bay) / denom, 0f, 1f);
+        var dx = px - (ax + bax * t);
+        var dy = py - (ay + bay * t);
+        var r = ra + (rb - ra) * t;
+        return MathF.Sqrt(dx * dx + dy * dy) - r;
+    }
+
+    private static float SmoothMin(float a, float b, float k)
+    {
+        var h = Math.Clamp(0.5f + 0.5f * (b - a) / k, 0f, 1f);
+        return b + (a - b) * h - k * h * (1f - h);
+    }
+
+    private static float SmoothMax(float a, float b, float k) => -SmoothMin(-a, -b, k);
 
     private static void DrawRetroPad(byte[] buf, int w, int h, Rgba body, Rgba button, Rgba accent, Rgba outline)
     {

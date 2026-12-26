@@ -28,6 +28,7 @@ internal sealed class Switch2Manager : IDisposable
     private readonly IControllerUiHost _form;
     private readonly BluetoothLEAdvertisementWatcher _watcher;
     private readonly ConcurrentDictionary<ulong, byte> _connecting = new();
+    private readonly SemaphoreSlim _connectGate = new(1, 1);
     private readonly CancellationTokenSource _cts = new();
     private Task? _pairedPollTask;
     private bool _disposed;
@@ -184,9 +185,13 @@ internal sealed class Switch2Manager : IDisposable
             return;
         }
 
+        var gateAcquired = false;
         try
         {
-            if (_manager.Controllers.Any(c => c.SerialOrMac.EndsWith($"{address:X12}", StringComparison.OrdinalIgnoreCase)))
+            await _connectGate.WaitAsync(ct);
+            gateAcquired = true;
+
+            if (_manager.Controllers.Any(c => c.IsDeviceReady && c.SerialOrMac.EndsWith($"{address:X12}", StringComparison.OrdinalIgnoreCase)))
             {
                 return;
             }
@@ -202,69 +207,87 @@ internal sealed class Switch2Manager : IDisposable
                 }
             }
 
-            BluetoothLEDevice? device = deviceId != null
-                ? await BluetoothLEDevice.FromIdAsync(deviceId)
-                : addressType.HasValue
-                    ? await BluetoothLEDevice.FromBluetoothAddressAsync(address, addressType.Value)
-                    : await BluetoothLEDevice.FromBluetoothAddressAsync(address);
-            if (device == null)
+            for (var attempt = 1; attempt <= 3; attempt++)
             {
-                // Unpaired: request pairing (ConfirmOnly) — Switch2Connect flow.
-                var info = await DeviceInformation.CreateFromIdAsync(
-                    $"BluetoothLE#BluetoothLE{address:x12}",
-                    ["System.Devices.Aep.ProtocolId", "System.Devices.Aep.Bluetooth.Le.Address"],
-                    DeviceInformationKind.AssociationEndpoint);
-                if (info?.Pairing != null && !info.Pairing.IsPaired)
+                ct.ThrowIfCancellationRequested();
+
+                BluetoothLEDevice? device = deviceId != null
+                    ? await BluetoothLEDevice.FromIdAsync(deviceId)
+                    : addressType.HasValue
+                        ? await BluetoothLEDevice.FromBluetoothAddressAsync(address, addressType.Value)
+                        : await BluetoothLEDevice.FromBluetoothAddressAsync(address);
+                if (device == null)
                 {
-                    await info.Pairing.Custom.PairAsync(DevicePairingKinds.ConfirmOnly);
+                    // Unpaired: request pairing (ConfirmOnly) — Switch2Connect flow.
+                    var info = await DeviceInformation.CreateFromIdAsync(
+                        $"BluetoothLE#BluetoothLE{address:x12}",
+                        ["System.Devices.Aep.ProtocolId", "System.Devices.Aep.Bluetooth.Le.Address"],
+                        DeviceInformationKind.AssociationEndpoint);
+                    if (info?.Pairing != null && !info.Pairing.IsPaired)
+                    {
+                        await info.Pairing.Custom.PairAsync(DevicePairingKinds.ConfirmOnly);
+                    }
+
+                    device = await BluetoothLEDevice.FromBluetoothAddressAsync(address);
+                    if (device == null)
+                    {
+                        if (attempt < 3)
+                        {
+                            await Task.Delay(250, ct);
+                            continue;
+                        }
+                        return;
+                    }
                 }
 
-                device = await BluetoothLEDevice.FromBluetoothAddressAsync(address);
-                if (device == null)
+                var productId = advertisedPid != 0 ? advertisedPid : await ReadPnpProductIdAsync(device, ct);
+
+                var mac = new byte[6];
+                for (var i = 0; i < 6; i++)
+                {
+                    mac[i] = (byte)(address >> (8 * (5 - i)));
+                }
+
+                // Sync-button advertisement (or OS-unpaired enumerated link): the
+                // controller drops the link when its pairing window closes unless
+                // the host bonds to it in-protocol (0x15 MAC/LTK). Reconnect ads
+                // whose reconnect MAC matches this host skip pairing.
+                var needsHostPair = advertisedPid != 0
+                    ? isPairingAd
+                    : !(device.DeviceInformation?.Pairing?.IsPaired ?? false);
+                var hostMac = needsHostPair ? cachedHostMac ?? await GetHostMacAsync() : [];
+                if (needsHostPair && hostMac.Length < 6)
+                {
+                    _logger?.Log("Switch 2 host pairing skipped: adapter MAC unavailable.", LogLevel.Warning);
+                }
+
+                var transport = new Switch2BleTransport(
+                    device, productId, mac, _logger, needsHostPair, hostMac);
+
+                var type = Ns2Protocol.TryGetControllerType(productId, out var t)
+                    ? t
+                    : Joycon.ControllerType.Pro2; // PnP unreadable: default to a full pad
+
+                var controller = new Switch2Device(
+                    _logger,
+                    _form,
+                    transport,
+                    $"ble://{address:x12}",
+                    $"{address:x12}",
+                    isUsb: false,
+                    padId: _manager.GetControllerPadId(type),
+                    type: type);
+
+                if (_manager.RegisterController(controller))
                 {
                     return;
                 }
+
+                if (attempt < 3)
+                {
+                    await Task.Delay(250, ct);
+                }
             }
-
-            var productId = advertisedPid != 0 ? advertisedPid : await ReadPnpProductIdAsync(device, ct);
-
-            var mac = new byte[6];
-            for (var i = 0; i < 6; i++)
-            {
-                mac[i] = (byte)(address >> (8 * (5 - i)));
-            }
-
-            // Sync-button advertisement (or OS-unpaired enumerated link): the
-            // controller drops the link when its pairing window closes unless
-            // the host bonds to it in-protocol (0x15 MAC/LTK). Reconnect ads
-            // whose reconnect MAC matches this host skip pairing.
-            var needsHostPair = advertisedPid != 0
-                ? isPairingAd
-                : !(device.DeviceInformation?.Pairing?.IsPaired ?? false);
-            var hostMac = needsHostPair ? cachedHostMac ?? await GetHostMacAsync() : [];
-            if (needsHostPair && hostMac.Length < 6)
-            {
-                _logger?.Log("Switch 2 host pairing skipped: adapter MAC unavailable.", LogLevel.Warning);
-            }
-
-            var transport = new Switch2BleTransport(
-                device, productId, mac, _logger, needsHostPair, hostMac);
-
-            var type = Ns2Protocol.TryGetControllerType(productId, out var t)
-                ? t
-                : Joycon.ControllerType.Pro2; // PnP unreadable: default to a full pad
-
-            var controller = new Switch2Device(
-                _logger,
-                _form,
-                transport,
-                $"ble://{address:x12}",
-                $"{address:x12}",
-                isUsb: false,
-                padId: _manager.GetControllerPadId(type),
-                type: type);
-
-            _manager.RegisterController(controller);
         }
         catch (Exception e)
         {
@@ -272,6 +295,10 @@ internal sealed class Switch2Manager : IDisposable
         }
         finally
         {
+            if (gateAcquired)
+            {
+                _connectGate.Release();
+            }
             _connecting.TryRemove(address, out _);
         }
     }
@@ -348,6 +375,7 @@ internal sealed class Switch2Manager : IDisposable
 
         _cts.Cancel();
         try { _watcher.Stop(); } catch { }
+        _connectGate.Dispose();
         _cts.Dispose();
     }
 }

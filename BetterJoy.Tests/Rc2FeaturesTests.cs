@@ -82,6 +82,45 @@ public sealed class Rc2FeaturesTests
     }
 
     [Fact]
+    public void ControllerIconRenderer_Pro2AndPro1_RenderDistinctCrispSilhouettes()
+    {
+        var pro2 = ControllerIconRenderer.RenderSingleRgba("Pro2", "#232323", "#A0A0A0", "#E6E6E6", charging: false, 48, 48);
+        var pro1 = ControllerIconRenderer.RenderSingleRgba("Pro", "#2D3138", "#E0E4EC", "#1B1D22", charging: false, 48, 48);
+
+        Assert.Equal(48 * 48 * 4, pro2.Length);
+        Assert.Equal(48 * 48 * 4, pro1.Length);
+
+        // Transparent outer corners
+        Assert.Equal(0, pro2[3]);
+        Assert.Equal(0, pro2[(47 * 48 + 47) * 4 + 3]);
+        Assert.Equal(0, pro1[3]);
+        Assert.Equal(0, pro1[(47 * 48 + 47) * 4 + 3]);
+
+        // Opaque center shell and lower ergonomic grip tips
+        Assert.Equal(255, pro2[(20 * 48 + 24) * 4 + 3]);
+        Assert.Equal(255, pro2[(33 * 48 + 9) * 4 + 3]);
+        Assert.Equal(255, pro2[(33 * 48 + 38) * 4 + 3]);
+        Assert.Equal(255, pro1[(20 * 48 + 24) * 4 + 3]);
+        Assert.Equal(255, pro1[(33 * 48 + 9) * 4 + 3]);
+
+        // Pro Controller 2 includes bright silver top bumper deck (> 0xC8)
+        var hasSilverTopDeck = false;
+        for (var y = 10; y <= 16; y++)
+        {
+            for (var x = 14; x <= 33; x++)
+            {
+                var i = (y * 48 + x) * 4;
+                if (pro2[i + 3] > 200 && pro2[i] > 0xC8 && pro2[i + 1] > 0xC8 && pro2[i + 2] > 0xC8)
+                {
+                    hasSilverTopDeck = true;
+                    break;
+                }
+            }
+        }
+        Assert.True(hasSilverTopDeck, "Expected Pro Controller 2 silver top bumper deck.");
+    }
+
+    [Fact]
     public void ControllerDisplayGroup_CollapsesJoinedPairIntoOnePlayer()
     {
         L.SetLanguage("en");
@@ -233,19 +272,35 @@ public sealed class Rc2FeaturesTests
     [Fact]
     public void MouseMotionPacer_PreservesExactTotalAcrossSubstepsAndFastPassthrough()
     {
-        // Fast USB-C cadence (<= 8.5 ms) -> emits 1:1 immediately
+        // Fast USB-C (4 ms) and tuned BLE (10 ms <= 12.5 ms) -> emits 100% immediately in 1 step
         var fastTime = 0.0;
         var fastEmits = new List<(int X, int Y)>();
-        using (var fast = new MouseMotionPacer((x, y) => fastEmits.Add((x, y)), startBackgroundThread: false, clockMs: () => fastTime))
+        using (var fast = new MouseMotionPacer((x, y) => { lock (fastEmits) fastEmits.Add((x, y)); }, startBackgroundThread: true, clockMs: () => fastTime))
         {
-            fastTime = 0.0;
-            fast.Enqueue(5, -3);
+            // Warm EMA down from default 20 ms into tuned fast band (<= 12.5 ms)
+            fast.Enqueue(1, 0);
             fastTime = 4.0;
-            fast.Enqueue(7, -2);
-        }
-        Assert.Equal([(5, -3), (7, -2)], fastEmits);
+            fast.Enqueue(1, 0);
+            fastTime = 8.0;
+            fast.Enqueue(1, 0);
+            fastTime = 12.0;
+            fast.Enqueue(1, 0);
+            while (fast.FlushOneStep()) { }
 
-        // Coarse BLE cadence (~55 ms) -> subdivides with exact pixel sum preserved
+            lock (fastEmits) { fastEmits.Clear(); }
+            fastTime = 16.0;
+            fast.Enqueue(5, -3);
+            Assert.False(fast.FlushOneStep());
+            fastTime = 26.0;
+            fast.Enqueue(7, -2);
+            Assert.False(fast.FlushOneStep());
+            fastTime = 36.0;
+            fast.Enqueue(9, -4);
+            Assert.False(fast.FlushOneStep());
+        }
+        Assert.Equal([(5, -3), (7, -2), (9, -4)], fastEmits);
+
+        // Coarse BLE cadence (~55 ms) -> emits >= 50% immediately at t=0, <= 2 background ticks (<= 8 ms tail), exact sum preserved
         var bleTime = 0.0;
         var bleEmits = new List<(int X, int Y)>();
         using (var ble = new MouseMotionPacer((x, y) => { lock (bleEmits) bleEmits.Add((x, y)); }, startBackgroundThread: true, clockMs: () => bleTime))
@@ -253,15 +308,35 @@ public sealed class Rc2FeaturesTests
             bleTime = 0.0;
             ble.Enqueue(10, 0);
             bleTime = 55.0;
-            ble.Enqueue(24, -18);
+            ble.Enqueue(10, 0);
+            bleTime = 110.0;
+            ble.Enqueue(10, 0);
             while (ble.FlushOneStep()) { }
+
+            lock (bleEmits) { bleEmits.Clear(); }
+            bleTime = 165.0;
+            ble.Enqueue(24, -18);
+            int leadX;
+            lock (bleEmits)
+            {
+                Assert.NotEmpty(bleEmits);
+                leadX = bleEmits[0].X;
+            }
+            Assert.True(leadX >= 12, $"Expected >= 50% immediate lead emission (12+ of 24), got {leadX}");
+
+            var extraSteps = 0;
+            while (ble.FlushOneStep())
+            {
+                extraSteps++;
+            }
+            Assert.InRange(extraSteps, 0, MouseMotionPacer.MaxPacingSteps - 1);
         }
         int sumX = 0, sumY = 0;
         lock (bleEmits)
         {
             foreach (var (x, y) in bleEmits) { sumX += x; sumY += y; }
         }
-        Assert.Equal(34, sumX);
+        Assert.Equal(24, sumX);
         Assert.Equal(-18, sumY);
     }
 

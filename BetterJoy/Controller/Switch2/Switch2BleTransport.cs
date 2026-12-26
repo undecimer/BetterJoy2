@@ -21,6 +21,7 @@ namespace BetterJoy.Controller.Switch2;
 internal sealed class Switch2BleTransport : ISwitch2Transport
 {
     private const int CommandTimeoutMs = 2000;
+    private const int InitCommandTimeoutMs = 280;
 
     private sealed class PendingCommand(byte command, byte sub, TaskCompletionSource<byte[]> tcs)
     {
@@ -301,7 +302,7 @@ internal sealed class Switch2BleTransport : ISwitch2Transport
             Log($"Init {i + 1}/{seq.Count}: cmd {command:X2}:{sub:X2}");
             try
             {
-                await SendCommandAsync(command, sub, data, ct);
+                await SendCommandAsync(command, sub, data, InitCommandTimeoutMs, ct);
                 consecutiveFailures = 0;
             }
             catch (Exception e)
@@ -437,7 +438,10 @@ internal sealed class Switch2BleTransport : ISwitch2Transport
             : GattWriteOption.WriteWithoutResponse;
     }
 
-    public async Task<byte[]> SendCommandAsync(byte command, byte subcommand, ReadOnlyMemory<byte> data, CancellationToken ct)
+    public Task<byte[]> SendCommandAsync(byte command, byte subcommand, ReadOnlyMemory<byte> data, CancellationToken ct)
+        => SendCommandAsync(command, subcommand, data, CommandTimeoutMs, ct);
+
+    private async Task<byte[]> SendCommandAsync(byte command, byte subcommand, ReadOnlyMemory<byte> data, int timeoutMs, CancellationToken ct)
     {
         if (_commandChar == null)
         {
@@ -461,11 +465,11 @@ internal sealed class Switch2BleTransport : ISwitch2Transport
             }
 
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(CommandTimeoutMs);
+            timeoutCts.CancelAfter(timeoutMs);
 
             await using (timeoutCts.Token.Register(() =>
             {
-                Log($"Command {command:X2}:{subcommand:X2} timed out after {CommandTimeoutMs} ms.", LogLevel.Warning);
+                Log($"Command {command:X2}:{subcommand:X2} timed out after {timeoutMs} ms.", LogLevel.Warning);
                 tcs.TrySetCanceled();
             }))
             {

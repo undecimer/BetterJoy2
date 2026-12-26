@@ -1,4 +1,4 @@
-# BetterJoy2-Rules-Version: 3
+# BetterJoy2-Rules-Version: 4
 # BetterJoy2 Linux udev rules — runs BEFORE 73-seat-late.rules so TAG+="uaccess"
 # applies POSIX RW ACLs for Nintendo Switch 1, Switch 2 & NSO devices and /dev/uinput.
 # Companion rule: 99-betterjoy-uinput.rules keeps /dev/uinput MODE="0660" after 80-dotool.rules.
@@ -23,3 +23,6 @@ SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="057e", TAG+="uaccess"
 # Classify BetterJoy2 battery-only UHID nodes (1d6b:b110) as gaming-input for UPower / GNOME Settings / KDE
 # Matches only the parent input[0-9]* node (not event*) so Steam/SDL never sees a phantom gamepad.
 SUBSYSTEM=="input", KERNEL=="input[0-9]*", ATTRS{id/vendor}=="1d6b", ATTRS{id/product}=="b110", ENV{ID_INPUT_JOYSTICK}="1", ENV{ID_INPUT_KEY}=""
+
+# Low-latency BLE connection interval (6..9 * 1.25ms = 7.5..11.25ms, ~90-133 Hz) for Switch 2 controllers
+ACTION=="add|change", SUBSYSTEM=="bluetooth", KERNEL=="hci[0-9]*", RUN+="/bin/sh -c 'd=/sys/kernel/debug/bluetooth/%k; [ -w \"$d/conn_min_interval\" ] && echo 6 > \"$d/conn_min_interval\" && echo 9 > \"$d/conn_max_interval\" && echo 0 > \"$d/conn_latency\" || true'"

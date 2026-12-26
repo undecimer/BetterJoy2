@@ -5,16 +5,18 @@ using System.Threading;
 namespace BetterJoy.Platform;
 
 /// <summary>
-/// Adaptive 250 Hz (4 ms) relative mouse motion pacer.
-/// Passes fast USB-C packets (&lt;= 8.5 ms average interval) through immediately with zero
-/// latency, and smoothly subdivides coarser BLE deltas (~18–60 Hz) across 4 ms ticks with
-/// exact integer remainder preservation so cursor motion feels fluid without losing pixels.
+/// Adaptive 250 Hz (4 ms) relative mouse motion pacer tuned for minimal input lag.
+/// Passes fast USB-C and tuned BLE packets (&lt;= 12.5 ms average interval) through immediately
+/// with zero latency, and applies a front-loaded 2–3 step tail (max 8 ms) on coarser BLE
+/// deltas with exact integer remainder preservation so cursor motion stays crisp and responsive.
 /// Uses 0% CPU while idle.
 /// </summary>
 public sealed class MouseMotionPacer : IDisposable
 {
-    public const double FastPassthroughMs = 8.5;
+    public const double FastPassthroughMs = 12.5;
     public const double StepIntervalMs = 4.0;
+    public const int MaxPacingSteps = 3;
+    public const double LeadStepFraction = 0.55;
     public const double MaxBurstGapMs = 250.0;
 
     private readonly Action<int, int> _emit;
@@ -44,6 +46,7 @@ public sealed class MouseMotionPacer : IDisposable
             _worker = new Thread(RunLoop)
             {
                 IsBackground = true,
+                Priority = ThreadPriority.AboveNormal,
                 Name = "mouse-motion-pacer"
             };
             _worker.Start();
@@ -91,11 +94,16 @@ public sealed class MouseMotionPacer : IDisposable
             }
             else
             {
-                var steps = Math.Clamp((int)Math.Round(_emaIntervalMs / StepIntervalMs), 2, 14);
+                var steps = _emaIntervalMs <= 22.0 ? 2 : MaxPacingSteps;
                 _pendingX += dx;
                 _pendingY += dy;
                 _stepsRemaining = steps;
-                (emitX, emitY) = PopStepLocked();
+                var leadFraction = steps == 2 ? 0.65 : LeadStepFraction;
+                emitX = (int)Math.Round(_pendingX * leadFraction);
+                emitY = (int)Math.Round(_pendingY * leadFraction);
+                _pendingX -= emitX;
+                _pendingY -= emitY;
+                _stepsRemaining--;
                 shouldEmit = emitX != 0 || emitY != 0;
                 if (_stepsRemaining > 0)
                 {

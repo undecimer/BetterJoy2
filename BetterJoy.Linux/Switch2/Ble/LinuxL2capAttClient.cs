@@ -75,6 +75,7 @@ public sealed partial class LinuxL2capAttClient : IDisposable
     public const ushort UUID_CHARACTERISTIC = 0x2803;
     public const ushort UUID_CCCD = 0x2902;
 
+    private const int EAGAIN = 11;
     private const int EINPROGRESS = 115;
     private const short POLLIN = 0x0001;
     private const short POLLOUT = 0x0004;
@@ -230,15 +231,16 @@ public sealed partial class LinuxL2capAttClient : IDisposable
     {
         return Task.Run(() =>
         {
-            var perAttemptMs = Math.Max(250, (int)(timeout.TotalMilliseconds / 2));
+            var publicTimeoutMs = Math.Clamp((int)(timeout.TotalMilliseconds * 0.6), 400, 2200);
+            var randomTimeoutMs = Math.Clamp((int)(timeout.TotalMilliseconds * 0.4), 300, 1200);
             Exception? lastError = null;
 
-            foreach (var addrType in new[] { LE_PUBLIC, LE_RANDOM })
+            foreach (var (addrType, attemptTimeoutMs) in new[] { (LE_PUBLIC, publicTimeoutMs), (LE_RANDOM, randomTimeoutMs) })
             {
                 ct.ThrowIfCancellationRequested();
                 try
                 {
-                    ConnectOnce(addrType, perAttemptMs);
+                    ConnectOnce(addrType, attemptTimeoutMs);
                     PeerAddressType = addrType;
                     return;
                 }
@@ -302,6 +304,7 @@ public sealed partial class LinuxL2capAttClient : IDisposable
             _readerThread = new Thread(ReadLoop)
             {
                 IsBackground = true,
+                Priority = ThreadPriority.AboveNormal,
                 Name = $"att-rx-{_peerMac.Replace(":", "")}"
             };
             _readerThread.Start();
@@ -338,24 +341,42 @@ public sealed partial class LinuxL2capAttClient : IDisposable
                 break;
             }
 
-            var read = ReadNative(fd, ref MemoryMarshal.GetArrayDataReference(buf), (nuint)buf.Length);
-            if (read <= 0)
+            if ((pfd.Revents & POLLIN) != 0)
             {
-                dropped = !_closing;
-                break;
-            }
+                while (_running)
+                {
+                    var read = ReadNative(fd, ref MemoryMarshal.GetArrayDataReference(buf), (nuint)buf.Length);
+                    if (read < 0)
+                    {
+                        var err = Marshal.GetLastPInvokeError();
+                        if (err == EAGAIN)
+                        {
+                            break;
+                        }
+                        dropped = !_closing;
+                        _running = false;
+                        break;
+                    }
+                    if (read == 0)
+                    {
+                        dropped = !_closing;
+                        _running = false;
+                        break;
+                    }
 
-            var pdu = buf.AsSpan(0, (int)read).ToArray();
-            if (pdu[0] == ATT_HANDLE_VALUE_NTF && pdu.Length >= 3)
-            {
-                var handle = BinaryPrimitives.ReadUInt16LittleEndian(pdu.AsSpan(1, 2));
-                var value = pdu.Length > 3 ? pdu[3..] : [];
-                NotificationReceived?.Invoke(handle, value);
-            }
-            else
-            {
-                var pending = Interlocked.Exchange(ref _pendingResp, null);
-                pending?.TrySetResult(pdu);
+                    var pdu = buf.AsSpan(0, (int)read).ToArray();
+                    if (pdu[0] == ATT_HANDLE_VALUE_NTF && pdu.Length >= 3)
+                    {
+                        var handle = BinaryPrimitives.ReadUInt16LittleEndian(pdu.AsSpan(1, 2));
+                        var value = pdu.Length > 3 ? pdu[3..] : [];
+                        NotificationReceived?.Invoke(handle, value);
+                    }
+                    else
+                    {
+                        var pending = Interlocked.Exchange(ref _pendingResp, null);
+                        pending?.TrySetResult(pdu);
+                    }
+                }
             }
         }
 

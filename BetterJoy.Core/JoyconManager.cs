@@ -406,23 +406,34 @@ public class JoyconManager
     /// calibration, virtual controller and report loop. Shared by Switch 1 and
     /// Switch 2 devices on any transport.
     /// </summary>
-    public void RegisterController(IControllerDevice controller)
+    public bool RegisterController(IControllerDevice controller)
     {
         controller.StateChanged += OnControllerStateChanged;
 
         // Connect device straight away
+        var attached = false;
         try
         {
             controller.Attach();
+            attached = true;
         }
         catch (Exception e)
         {
             _logger?.Log($"[P{controller.PadId + 1}] Could not connect.", e);
-            return;
+            if (controller.Path.StartsWith("ble://", StringComparison.OrdinalIgnoreCase))
+            {
+                controller.StateChanged -= OnControllerStateChanged;
+                try { controller.Detach(); } catch { }
+                return false;
+            }
+            return false;
         }
         finally
         {
-            Controllers.Add(controller);
+            if (attached || !controller.Path.StartsWith("ble://", StringComparison.OrdinalIgnoreCase))
+            {
+                Controllers.Add(controller);
+            }
         }
 
         _form.AddController(controller);
@@ -456,6 +467,7 @@ public class JoyconManager
         }
 
         controller.Begin();
+        return true;
     }
 
     public int GetControllerPadId(Joycon.ControllerType type) => GetControllerIndex(type);

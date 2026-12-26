@@ -56,6 +56,7 @@ public sealed class LinuxSystemSetupTests
     public void EmbeddedUdevRules_AreVersionedAndIncludeUhid(string fileName)
     {
         var content = LinuxSystemSetup.GetEmbeddedRuleContent(fileName);
+        Assert.Equal(4, LinuxSystemSetup.CurrentUdevRulesVersion);
         Assert.Equal(LinuxSystemSetup.CurrentUdevRulesVersion, LinuxSystemSetup.ParseRulesVersionFromText(content));
         Assert.Contains("KERNEL==\"uhid\"", content, StringComparison.Ordinal);
         Assert.Contains("KERNEL==\"uinput\"", content, StringComparison.Ordinal);
@@ -64,6 +65,7 @@ public sealed class LinuxSystemSetupTests
             Assert.Contains("KERNEL==\"input[0-9]*\"", content, StringComparison.Ordinal);
             Assert.Contains("ENV{ID_INPUT_JOYSTICK}=\"1\"", content, StringComparison.Ordinal);
             Assert.Contains("b110", content, StringComparison.Ordinal);
+            Assert.Contains("conn_min_interval", content, StringComparison.Ordinal);
         }
     }
 

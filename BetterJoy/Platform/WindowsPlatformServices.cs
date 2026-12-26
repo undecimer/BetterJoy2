@@ -35,6 +35,7 @@ internal sealed class WindowsVirtualGamepadFactory : IVirtualGamepadFactory
 internal sealed class WindowsInputInjector : IInputInjector
 {
     public static readonly WindowsInputInjector Instance = new();
+    private readonly MouseMotionPacer _pacer = new((dx, dy) => WindowsInput.Simulate.Events().MoveBy(dx, dy).Invoke());
 
     private static ButtonCode MapButton(MouseButton button) => button switch
     {
@@ -46,7 +47,7 @@ internal sealed class WindowsInputInjector : IInputInjector
         _ => ButtonCode.Left
     };
 
-    public void MoveMouseBy(int dx, int dy) => WindowsInput.Simulate.Events().MoveBy(dx, dy).Invoke();
+    public void MoveMouseBy(int dx, int dy) => _pacer.Enqueue(dx, dy);
 
     public void MoveMouseToCenterOfPrimaryScreen()
     {

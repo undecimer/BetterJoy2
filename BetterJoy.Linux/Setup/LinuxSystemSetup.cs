@@ -26,7 +26,7 @@ public sealed record SystemRulesUpgradeResult(
 
 public static class LinuxSystemSetup
 {
-    public const int CurrentUdevRulesVersion = 3;
+    public const int CurrentUdevRulesVersion = 4;
     public const string DefaultRules70Path = "/etc/udev/rules.d/70-betterjoy.rules";
     public const string DefaultRules99Path = "/etc/udev/rules.d/99-betterjoy-uinput.rules";
     public const string DefaultBluetoothConfPath = "/etc/bluetooth/main.conf";
@@ -172,7 +172,7 @@ public static class LinuxSystemSetup
         }
         else if (installedVer < CurrentUdevRulesVersion)
         {
-            summary = $"System udev rules update available (v{installedVer} -> v{CurrentUdevRulesVersion}): enables UPower controller names (gaming-input), low-latency BLE polling (67–133 Hz) & /dev/uhid HD Rumble.";
+            summary = $"System udev rules update available (v{installedVer} -> v{CurrentUdevRulesVersion}): enables UPower controller names (gaming-input), 90–133 Hz (7.5 ms) live BLE polling & /dev/uhid HD Rumble.";
         }
         else
         {
@@ -223,8 +223,18 @@ public static class LinuxSystemSetup
                 modprobe uinput >/dev/null 2>&1 || true
                 modprobe uhid >/dev/null 2>&1 || true
                 udevadm control --reload-rules
-                udevadm trigger --subsystem-match=misc --subsystem-match=hidraw --subsystem-match=usb --subsystem-match=input --subsystem-match=power_supply || true
+                udevadm trigger --subsystem-match=misc --subsystem-match=hidraw --subsystem-match=usb --subsystem-match=input --subsystem-match=power_supply --subsystem-match=bluetooth || true
                 udevadm settle --timeout=3 || true
+                if [ ! -d /sys/kernel/debug/bluetooth ]; then
+                  mount -t debugfs debugfs /sys/kernel/debug >/dev/null 2>&1 || true
+                fi
+                for d in /sys/kernel/debug/bluetooth/hci*; do
+                  if [ -d "$d" ] && [ -w "$d/conn_min_interval" ]; then
+                    echo 6 > "$d/conn_min_interval" 2>/dev/null || true
+                    echo 9 > "$d/conn_max_interval" 2>/dev/null || true
+                    echo 0 > "$d/conn_latency" 2>/dev/null || true
+                  fi
+                done
                 if [ -f /etc/bluetooth/main.conf ] && command -v python3 >/dev/null 2>&1; then
                   python3 - <<'PY' || true
                 import re
@@ -233,7 +243,7 @@ public static class LinuxSystemSetup
                     text = f.read()
                 desired = {
                     "MinConnectionInterval": "6",
-                    "MaxConnectionInterval": "12",
+                    "MaxConnectionInterval": "9",
                     "ConnectionLatency": "0",
                 }
                 lines = text.splitlines(True)
@@ -259,9 +269,15 @@ public static class LinuxSystemSetup
                         if m:
                             k = m.group(1)
                             if k not in found:
-                                # Preserve active user overrides; only set if commented out
+                                # Preserve active user overrides; tighten MaxConnectionInterval if > 9 or commented out
                                 if line.lstrip().startswith("#"):
                                     out.append(f"{k}={desired[k]}\n")
+                                elif k == "MaxConnectionInterval":
+                                    vm = re.search(r"=\s*(\d+)", line)
+                                    if vm and int(vm.group(1)) > int(desired[k]):
+                                        out.append(f"{k}={desired[k]}\n")
+                                    else:
+                                        out.append(line)
                                 else:
                                     out.append(line)
                                 found.add(k)
@@ -365,7 +381,7 @@ public static class LinuxSystemSetup
             }
 
             var message = status.IsUpToDate
-                ? $"System udev rules updated to v{status.InstalledRulesVersion}. UPower controller names and /dev/uinput + /dev/uhid are active! Reconnect Bluetooth or reboot to apply low-latency BLE polling (67–133 Hz)."
+                ? $"System udev rules updated to v{status.InstalledRulesVersion}. UPower controller names, /dev/uinput + /dev/uhid and 90–133 Hz (7.5 ms) live BLE polling are active! Reconnect your Bluetooth controllers once to apply."
                 : $"Rules installed (v{status.InstalledRulesVersion}), but /dev/uinput or /dev/uhid is not yet accessible. Try replugging your controller or logging out and back in.";
             return new SystemRulesUpgradeResult(status.IsUpToDate, message, status);
         }

@@ -349,6 +349,7 @@ public sealed class LinuxBleScanner : IDisposable
         var propsEnd = reader.ReadDictionaryStart();
         string? addr = fallbackAddr;
         byte[]? nintendoData = null;
+        var hasLiveRssi = false;
 
         while (reader.HasNext(propsEnd))
         {
@@ -356,6 +357,11 @@ public sealed class LinuxBleScanner : IDisposable
             if (key == "Address")
             {
                 addr = reader.ReadVariantValue().GetString();
+            }
+            else if (key == "RSSI")
+            {
+                _ = reader.ReadVariantValue();
+                hasLiveRssi = true;
             }
             else if (key == "ManufacturerData")
             {
@@ -384,6 +390,20 @@ public sealed class LinuxBleScanner : IDisposable
             var upperAddr = addr.ToUpperInvariant();
             _logger?.Log($"[LinuxBLE] Adv {upperAddr} PID=0x{pid:X4} pairing={isPairing}", LogLevel.Debug);
             Switch2Detected?.Invoke(new BleAdvertisementHit(upperAddr, pid, isPairing, reconnectMac));
+        }
+        else if (addr != null && hasLiveRssi)
+        {
+            var upperAddr = addr.ToUpperInvariant();
+            KnownBleController? known;
+            lock (_knownLock)
+            {
+                _known.TryGetValue(upperAddr, out known);
+            }
+            if (known != null)
+            {
+                _logger?.Log($"[LinuxBLE] Known adv RSSI {upperAddr} PID=0x{known.ProductId:X4}", LogLevel.Debug);
+                Switch2Detected?.Invoke(new BleAdvertisementHit(known.Address, known.ProductId, IsPairingAd: false, ReconnectMac: null));
+            }
         }
     }
 

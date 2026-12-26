@@ -16,11 +16,24 @@ namespace BetterJoy.Linux.Switch2.Ble;
 /// </summary>
 public sealed class LinuxSwitch2BleManager : IDisposable
 {
+    private const int MaxConnectAttempts = 4;
+    private const int CoalesceWindowMs = 180;
+    private const int StopDiscoverySettleMs = 80;
+    private const int ScanPulseMs = 320;
+
+    private sealed class PendingBleTarget
+    {
+        public required BleAdvertisementHit Hit { get; set; }
+        public int AttemptsRemaining { get; set; } = MaxConnectAttempts;
+        public long FirstSeenTicks { get; } = Environment.TickCount64;
+    }
+
     private readonly ILogger? _logger;
     private readonly JoyconManager _manager;
     private readonly IControllerUiHost _uiHost;
     private readonly LinuxBleScanner _scanner;
-    private readonly ConcurrentDictionary<string, byte> _connecting = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, PendingBleTarget> _pending = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SemaphoreSlim _queueSignal = new(0, int.MaxValue);
     private readonly CancellationTokenSource _cts = new();
 
     private TaskCompletionSource<string?>? _pairWaiter;
@@ -41,6 +54,7 @@ public sealed class LinuxSwitch2BleManager : IDisposable
 
     public void Start()
     {
+        _ = Task.Run(() => ProcessConnectQueueAsync(_cts.Token));
         _ = Task.Run(async () =>
         {
             while (!_cts.IsCancellationRequested)
@@ -96,8 +110,9 @@ public sealed class LinuxSwitch2BleManager : IDisposable
     private void OnSwitch2Detected(BleAdvertisementHit hit)
     {
         var path = $"ble://{hit.Address.Replace(":", "").ToLowerInvariant()}";
-        if (_manager.Controllers.Any(c => string.Equals(c.Path, path, StringComparison.OrdinalIgnoreCase)))
+        if (_manager.Controllers.Any(c => c.IsDeviceReady && string.Equals(c.Path, path, StringComparison.OrdinalIgnoreCase)))
         {
+            _pending.TryRemove(hit.Address, out _);
             return;
         }
 
@@ -105,7 +120,6 @@ public sealed class LinuxSwitch2BleManager : IDisposable
         if (string.IsNullOrEmpty(adapterMac)) return;
 
         var hostMacLe = ParseMacLittleEndian(adapterMac);
-        var pairMode = Volatile.Read(ref _pairWaiter) != null;
 
         // Ignore ads bonded to a different console unless explicitly pairing or sync-button held
         if (!hit.IsPairingAd && hit.ReconnectMac != null && !hit.ReconnectMac.SequenceEqual(hostMacLe))
@@ -113,60 +127,142 @@ public sealed class LinuxSwitch2BleManager : IDisposable
             return;
         }
 
-        if (!_connecting.TryAdd(hit.Address, 0))
+        if (_pending.TryAdd(hit.Address, new PendingBleTarget { Hit = hit }))
         {
-            return;
+            try { _queueSignal.Release(); } catch (ObjectDisposedException) { }
         }
-
-        _ = Task.Run(async () =>
+        else if (_pending.TryGetValue(hit.Address, out var existing) && hit.IsPairingAd && !existing.Hit.IsPairingAd)
         {
-            try
+            existing.Hit = hit;
+        }
+    }
+
+    private async Task ProcessConnectQueueAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
             {
-                await _scanner.StopDiscoveryAsync();
-                // Allow MT7921/BlueZ radio controller to settle after stopping LE discovery before raw L2CAP connect.
-                await Task.Delay(150);
+                await _queueSignal.WaitAsync(ct).ConfigureAwait(false);
+                if (_pending.IsEmpty)
+                {
+                    continue;
+                }
 
-                var macBytes = ParseMacBigEndian(hit.Address);
-                var needsPair = hit.IsPairingAd || pairMode;
+                // Coalesce simultaneous advertisements so 2+ controllers turned on together enter _pending before discovery pauses.
+                await Task.Delay(CoalesceWindowMs, ct).ConfigureAwait(false);
 
-                var transport = new LinuxSwitch2BleTransport(
-                    hit.Address,
-                    adapterMac,
-                    hit.ProductId,
-                    macBytes,
-                    hostMacLe,
-                    needsPair,
-                    _logger);
+                while (!_pending.IsEmpty && !ct.IsCancellationRequested)
+                {
+                    var adapterMac = _scanner.AdapterMac;
+                    if (string.IsNullOrEmpty(adapterMac))
+                    {
+                        _pending.Clear();
+                        break;
+                    }
 
-                var type = Ns2Protocol.TryGetControllerType(hit.ProductId, out var t) ? t : Joycon.ControllerType.Pro2;
-                var serial = hit.Address.Replace(":", "").ToLowerInvariant();
-                var device = new Switch2Device(
-                    _logger,
-                    _uiHost,
-                    transport,
-                    path,
-                    serial,
-                    isUsb: false,
-                    padId: _manager.GetControllerPadId(type),
-                    type: type);
+                    await _scanner.StopDiscoveryAsync().ConfigureAwait(false);
+                    await Task.Delay(StopDiscoverySettleMs, ct).ConfigureAwait(false);
 
-                _manager.RegisterController(device);
-                _scanner.RememberDevice(hit.Address, hit.ProductId, device.GetControllerName());
-                Volatile.Read(ref _pairWaiter)?.TrySetResult($"{device.GetControllerName()} ({hit.Address})");
-            }
-            catch (Exception e)
-            {
-                _logger?.Log($"Switch 2 BLE connect failed ({hit.Address}): {e.Message}", LogLevel.Warning);
-            }
-            finally
-            {
-                _connecting.TryRemove(hit.Address, out _);
+                    var batch = _pending.Values.OrderBy(t => t.FirstSeenTicks).ToList();
+                    var connectedAny = false;
+                    foreach (var target in batch)
+                    {
+                        ct.ThrowIfCancellationRequested();
+
+                        var path = $"ble://{target.Hit.Address.Replace(":", "").ToLowerInvariant()}";
+                        if (_manager.Controllers.Any(c => c.IsDeviceReady && string.Equals(c.Path, path, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            _pending.TryRemove(target.Hit.Address, out _);
+                            continue;
+                        }
+
+                        var ok = TryConnectOne(target.Hit, path, adapterMac);
+                        if (ok)
+                        {
+                            connectedAny = true;
+                            _pending.TryRemove(target.Hit.Address, out _);
+                        }
+                        else
+                        {
+                            target.AttemptsRemaining--;
+                            if (target.AttemptsRemaining <= 0)
+                            {
+                                _logger?.Log($"Switch 2 BLE connect gave up after {MaxConnectAttempts} attempts ({target.Hit.Address}).", LogLevel.Warning);
+                                _pending.TryRemove(target.Hit.Address, out _);
+                            }
+                            else
+                            {
+                                _logger?.Log($"Switch 2 BLE retry queued ({target.Hit.Address}, {target.AttemptsRemaining} left).", LogLevel.Debug);
+                            }
+                        }
+                    }
+
+                    // Pulse LE discovery briefly after connecting or before retrying so sibling controllers waking up are caught immediately.
+                    if (!_disposed && _scanner.AdapterAvailable && (!_pending.IsEmpty || connectedAny))
+                    {
+                        await _scanner.StartDiscoveryAsync(ct).ConfigureAwait(false);
+                        await Task.Delay(ScanPulseMs, ct).ConfigureAwait(false);
+                    }
+                }
+
                 if (!_disposed && _scanner.AdapterAvailable)
                 {
-                    await _scanner.StartDiscoveryAsync();
+                    await _scanner.StartDiscoveryAsync(ct).ConfigureAwait(false);
                 }
             }
-        });
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception e)
+        {
+            _logger?.Log($"Switch 2 BLE queue worker stopped: {e.Message}", LogLevel.Warning);
+        }
+    }
+
+    private bool TryConnectOne(BleAdvertisementHit hit, string path, string adapterMac)
+    {
+        try
+        {
+            var hostMacLe = ParseMacLittleEndian(adapterMac);
+            var pairMode = Volatile.Read(ref _pairWaiter) != null;
+            var macBytes = ParseMacBigEndian(hit.Address);
+            var needsPair = hit.IsPairingAd || pairMode;
+
+            var transport = new LinuxSwitch2BleTransport(
+                hit.Address,
+                adapterMac,
+                hit.ProductId,
+                macBytes,
+                hostMacLe,
+                needsPair,
+                _logger);
+
+            var type = Ns2Protocol.TryGetControllerType(hit.ProductId, out var t) ? t : Joycon.ControllerType.Pro2;
+            var serial = hit.Address.Replace(":", "").ToLowerInvariant();
+            var device = new Switch2Device(
+                _logger,
+                _uiHost,
+                transport,
+                path,
+                serial,
+                isUsb: false,
+                padId: _manager.GetControllerPadId(type),
+                type: type);
+
+            if (!_manager.RegisterController(device))
+            {
+                return false;
+            }
+
+            _scanner.RememberDevice(hit.Address, hit.ProductId, device.GetControllerName());
+            Volatile.Read(ref _pairWaiter)?.TrySetResult($"{device.GetControllerName()} ({hit.Address})");
+            return true;
+        }
+        catch (Exception e)
+        {
+            _logger?.Log($"Switch 2 BLE connect failed ({hit.Address}): {e.Message}", LogLevel.Warning);
+            return false;
+        }
     }
 
     private static byte[] ParseMacBigEndian(string mac)
@@ -181,6 +277,7 @@ public sealed class LinuxSwitch2BleManager : IDisposable
         _disposed = true;
         _cts.Cancel();
         _scanner.Dispose();
+        _queueSignal.Dispose();
         _cts.Dispose();
     }
 }
