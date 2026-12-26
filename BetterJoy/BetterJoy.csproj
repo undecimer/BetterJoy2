@@ -14,8 +14,8 @@
         <ApplicationIcon>Icons\betterjoy_icon.ico</ApplicationIcon>
         <StartupObject>BetterJoy.Program</StartupObject>
         <AssemblyVersion>9.0.0.0</AssemblyVersion>
-        <FileVersion>9.0.0.5</FileVersion>
-        <Version>9.0.0-rc.1</Version>
+        <FileVersion>9.0.0.6</FileVersion>
+        <Version>9.0.0-rc.2</Version>
         <Copyright>Copyright © 2024-2026</Copyright>
 		<ZipFileName>$(MSBuildProjectName).zip</ZipFileName>
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>

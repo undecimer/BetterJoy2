@@ -127,7 +127,7 @@ internal sealed class LinuxSwitch2PlatformProvider(Func<LinuxSwitch2BleManager?>
 
 public sealed class BetterJoyLinuxEngine : IControllerUiHost, IDisposable
 {
-    public const string VersionString = "v9.0.0-rc.1";
+    public const string VersionString = "v9.0.0-rc.2";
 
     private readonly JsonConfigProvider _configProvider;
     private readonly Logger _logger;

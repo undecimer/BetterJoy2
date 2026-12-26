@@ -13,7 +13,7 @@
     "Id": "org.betterjoy.plasma",
     "License": "MIT",
     "Name": "BetterJoy2",
-    "Version": "9.0.0-rc.1",
+    "Version": "9.0.0-rc.2",
     "Website": "https://github.com/undecimer/BetterJoy2"
   },
   "X-Plasma-API-Minimum-Version": "6.0",

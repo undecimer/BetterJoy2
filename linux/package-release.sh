@@ -4,7 +4,7 @@ set -euo pipefail
 # Build a standalone self-contained linux-x64 release tarball for BetterJoy2.
 # Both CLI/daemon (betterjoy) and Avalonia GUI (betterjoy-gui) share one .NET 10
 # runtime inside lib/, so no .NET SDK or runtime needs to be installed by users.
-VERSION="${1:-v9.0.0-rc.1}"
+VERSION="${1:-v9.0.0-rc.2}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 OUT_ROOT="$REPO_ROOT/dist-linux"

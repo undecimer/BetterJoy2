@@ -97,11 +97,11 @@ BetterJoy2 now includes a **native Linux backend** (`BetterJoy.Linux` daemon + C
 ### Linux Quick Install
 
 **Option A — Prebuilt release (no .NET SDK required):**
-Download `BetterJoy2-v9.0.0-rc.1-linux-x64.tar.gz` from the [Releases tab](https://github.com/undecimer/BetterJoy2/releases/), then:
+Download `BetterJoy2-v9.0.0-rc.2-linux-x64.tar.gz` from the [Releases tab](https://github.com/undecimer/BetterJoy2/releases/), then:
 
 ```bash
-tar -xzf BetterJoy2-v9.0.0-rc.1-linux-x64.tar.gz
-cd BetterJoy2-v9.0.0-rc.1-linux-x64
+tar -xzf BetterJoy2-v9.0.0-rc.2-linux-x64.tar.gz
+cd BetterJoy2-v9.0.0-rc.2-linux-x64
 ./install.sh
 ```
 

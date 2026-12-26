@@ -1239,7 +1239,7 @@ internal sealed class AdwaitaMainWindow
         var about = Adw.AboutDialog.New();
         about.SetApplicationName("BetterJoy2");
         about.SetApplicationIcon("betterjoy");
-        about.SetVersion(_session.LastStatus?.Version ?? "v9.0.0-rc.1");
+        about.SetVersion(_session.LastStatus?.Version ?? "v9.0.0-rc.2");
         about.SetDeveloperName("BetterJoy2 Contributors");
         about.SetComments(L.T("about_comments"));
         about.SetWebsite("https://github.com/undecimer/BetterJoy2");
