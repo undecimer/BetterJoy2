@@ -694,6 +694,8 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
         }
         headerGrid.Children.Add(actions);
 
+        var detailsStack = new StackPanel();
+
         var modePanel = new Grid { Margin = new Thickness(4, 6, 4, 2) };
         modePanel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         modePanel.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -729,6 +731,76 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
         };
         Grid.SetColumn(modeCombo, 1);
         modePanel.Children.Add(modeCombo);
+        detailsStack.Children.Add(modePanel);
+
+        var gyroPanel = new Grid { Margin = new Thickness(4, 6, 4, 2) };
+        gyroPanel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        gyroPanel.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        gyroPanel.Children.Add(new WpfTextBlock
+        {
+            Text = L.T("label_gyro_override"),
+            VerticalAlignment = VerticalAlignment.Center,
+            Opacity = 0.8
+        });
+        var gyroCombo = new ComboBox { Width = 240 };
+        (string Key, string Tag)[] gyroItems =
+        [
+            ("mode_default_global", "default"),
+            ("gyro_none", "none"),
+            ("gyro_mouse", "mouse"),
+            ("gyro_joy_left", "joy_left"),
+            ("gyro_joy_right", "joy_right")
+        ];
+        var gyroSel = 0;
+        var curGyro = string.IsNullOrWhiteSpace(controller.GyroModeOverride) ? "default" : controller.GyroModeOverride;
+        for (var i = 0; i < gyroItems.Length; i++)
+        {
+            gyroCombo.Items.Add(new ComboBoxItem { Content = L.T(gyroItems[i].Key), Tag = gyroItems[i].Tag });
+            if (string.Equals(gyroItems[i].Tag, curGyro, StringComparison.OrdinalIgnoreCase)) gyroSel = i;
+        }
+        gyroCombo.SelectedIndex = gyroSel;
+        gyroCombo.SelectionChanged += (_, _) =>
+        {
+            if (gyroCombo.SelectedItem is not ComboBoxItem item || item.Tag is not string tag) return;
+            controller.SetGyroModeOverride(tag);
+            AppendLog($"[P{playerNum}] Gyro mode set to {tag}.");
+        };
+        Grid.SetColumn(gyroCombo, 1);
+        gyroPanel.Children.Add(gyroCombo);
+        detailsStack.Children.Add(gyroPanel);
+
+        if (controller.Type is Joycon.ControllerType.Joycon2Left or Joycon.ControllerType.Joycon2Right)
+        {
+            var optPanel = new Grid { Margin = new Thickness(4, 6, 4, 2) };
+            optPanel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            optPanel.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            optPanel.Children.Add(new WpfTextBlock
+            {
+                Text = L.T("label_optical_mouse_override"),
+                VerticalAlignment = VerticalAlignment.Center,
+                Opacity = 0.8
+            });
+            var optCombo = new ComboBox { Width = 240 };
+            optCombo.Items.Add(new ComboBoxItem { Content = L.T("mode_default_global"), Tag = (bool?)null });
+            optCombo.Items.Add(new ComboBoxItem { Content = L.T("opt_enabled"), Tag = (bool?)true });
+            optCombo.Items.Add(new ComboBoxItem { Content = L.T("opt_disabled"), Tag = (bool?)false });
+            optCombo.SelectedIndex = controller.OpticalMouseOverride switch
+            {
+                true => 1,
+                false => 2,
+                _ => 0
+            };
+            optCombo.SelectionChanged += (_, _) =>
+            {
+                if (optCombo.SelectedItem is not ComboBoxItem item) return;
+                var val = item.Tag as bool?;
+                controller.SetOpticalMouseOverride(val);
+                AppendLog($"[P{playerNum}] Optical desk mouse set to {(val.HasValue ? val.Value.ToString().ToLowerInvariant() : "default")}.");
+            };
+            Grid.SetColumn(optCombo, 1);
+            optPanel.Children.Add(optCombo);
+            detailsStack.Children.Add(optPanel);
+        }
 
         var expandKey = controller.Path;
         var expander = new CardExpander
@@ -736,7 +808,7 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
             IsExpanded = _expandedPaths.Contains(expandKey),
             Margin = new Thickness(0, 0, 0, 10),
             Header = headerGrid,
-            Content = modePanel
+            Content = detailsStack
         };
         expander.Expanded += (_, _) => _expandedPaths.Add(expandKey);
         expander.Collapsed += (_, _) => _expandedPaths.Remove(expandKey);
@@ -990,7 +1062,8 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
     {
         "OutputMode" => "Global virtual controller mode (xbox360, switchpro, dualsense, ds4, none)",
         "GyroToJoyOrMouse" => "Map gyroscope input to mouse or analog stick",
-        "GyroTarget" => "Controller Serial/MAC for Gyro to Mouse / Stick (or 'all')",
+        "GyroTarget" => "Controller for Gyro to Mouse / Stick ('p1', 'all', or Serial/MAC)",
+        "EnableJoycon2OpticalMouse" => L.T("set_optical_mouse_sub"),
         "CloseBehavior" => L.T("set_close_behavior_sub"),
         "Language" => L.T("set_language_sub"),
         "Pro2AudioMirror" => L.T("set_pro2_mirror_sub"),

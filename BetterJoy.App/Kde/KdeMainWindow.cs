@@ -51,6 +51,22 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
         ("gyro_joy_right", "joy_right")
     ];
 
+    private static readonly (string Key, string Value)[] PerControllerGyroModes =
+    [
+        ("mode_default_global", "default"),
+        ("gyro_none", "none"),
+        ("gyro_mouse", "mouse"),
+        ("gyro_joy_left", "joy_left"),
+        ("gyro_joy_right", "joy_right")
+    ];
+
+    private static readonly (string Key, string Value)[] PerControllerOpticalOptions =
+    [
+        ("mode_default_global", "default"),
+        ("opt_enabled", "true"),
+        ("opt_disabled", "false")
+    ];
+
     private static readonly (string Key, string Value)[] CloseBehaviorOptions =
     [
         ("close_opt_ask", "ask"),
@@ -100,7 +116,7 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
     private ComboBox _closeBehaviorCombo = null!;
     private ComboBox _gyroCombo = null!;
     private ComboBox _gyroTargetCombo = null!;
-    private string _configuredGyroTarget = "all";
+    private string _configuredGyroTarget = "p1";
     private string _configuredCloseBehavior = "ask";
     private string _lastGyroTargetSig = string.Empty;
 
@@ -638,7 +654,8 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
 
         outer.Children.Add(CreateFormSection(L.T("set_group_gyro"),
             CreateLabeledRow(L.T("set_gyro_mode"), L.T("set_gyro_target_sub"), _gyroCombo),
-            CreateLabeledRow(L.T("set_gyro_target"), L.T("set_gyro_target_sub"), _gyroTargetCombo)));
+            CreateLabeledRow(L.T("set_gyro_target"), L.T("set_gyro_target_sub"), _gyroTargetCombo),
+            CreateCheckRow("EnableJoycon2OpticalMouse", L.T("set_optical_mouse"), L.T("set_optical_mouse_sub"))));
 
         var updateBtn = CreateBreezeButton(L.T("btn_update_rules"));
         updateBtn.Click += async (_, _) => await TriggerUpdateRulesAsync();
@@ -841,7 +858,7 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
 
                 var gyro = cfg.TryGetValue("GyroToJoyOrMouse", out var gv) ? gv : "none";
                 SelectComboByTag(_gyroCombo, gyro);
-                _configuredGyroTarget = cfg.TryGetValue("GyroTarget", out var gt) && !string.IsNullOrWhiteSpace(gt) ? gt : "all";
+                _configuredGyroTarget = cfg.TryGetValue("GyroTarget", out var gt) && !string.IsNullOrWhiteSpace(gt) ? gt : "p1";
                 _lastGyroTargetSig = string.Empty;
                 if (_session.LastStatus != null) RefreshGyroTargetOptions(_session.LastStatus.Controllers);
             }
@@ -933,7 +950,7 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
         RefreshGyroTargetOptions(status.Controllers);
 
         var sig = string.Join("|", status.Controllers.Select(c =>
-            $"{c.Path}:{c.PlayerNumber}:{c.PadId}:{c.Name}:{c.Transport}:{c.Battery}:{c.BatteryPercent}:{c.Charging}:{c.IsJoined}:{c.JoinedWith ?? ""}:{c.HeadsetConnected}:{c.EffectiveOutputMode}:{c.OutputModeOverride ?? ""}:{c.BodyColorHex}:{c.AccentColorHex}"));
+            $"{c.Path}:{c.PlayerNumber}:{c.PadId}:{c.Name}:{c.Transport}:{c.Battery}:{c.BatteryPercent}:{c.Charging}:{c.IsJoined}:{c.JoinedWith ?? ""}:{c.HeadsetConnected}:{c.EffectiveOutputMode}:{c.OutputModeOverride ?? ""}:{c.GyroModeOverride ?? ""}:{c.OpticalMouseOverride?.ToString() ?? ""}:{c.BodyColorHex}:{c.AccentColorHex}"));
         if (sig == _lastCardsSignature) return;
         _lastCardsSignature = sig;
 
@@ -963,8 +980,9 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
         try
         {
             _gyroTargetCombo.Items.Clear();
+            _gyroTargetCombo.Items.Add(new ComboBoxItem { Content = L.T("set_gyro_p1"), Tag = "p1" });
             _gyroTargetCombo.Items.Add(new ComboBoxItem { Content = L.T("set_gyro_all"), Tag = "all" });
-            var sel = 0;
+            var sel = string.Equals(_configuredGyroTarget, "all", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
             foreach (var c in controllers.OrderBy(x => x.PlayerNumber).ThenBy(x => x.PadId))
             {
                 _gyroTargetCombo.Items.Add(new ComboBoxItem { Content = $"P{c.PlayerNumber} · {c.Name} ({c.SerialOrMac})", Tag = c.SerialOrMac });
@@ -1110,6 +1128,60 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
         };
         modeRow.Children.Add(modeCombo);
         detailsPanel.Children.Add(modeRow);
+
+        var gyroRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,220") };
+        gyroRow.Children.Add(new TextBlock
+        {
+            Text = L.T("label_gyro_override") + ":",
+            FontSize = 12,
+            Foreground = Brush(_palette.MutedFg),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 10, 0)
+        });
+        var gyroOverrideCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+        Grid.SetColumn(gyroOverrideCombo, 1);
+        foreach (var (key, val) in PerControllerGyroModes)
+        {
+            gyroOverrideCombo.Items.Add(new ComboBoxItem { Content = L.T(key), Tag = val });
+        }
+        SelectComboByTag(gyroOverrideCombo, string.IsNullOrWhiteSpace(c.GyroModeOverride) ? "default" : c.GyroModeOverride.ToLowerInvariant());
+        gyroOverrideCombo.SelectionChanged += async (_, _) =>
+        {
+            if (_buildingCards || gyroOverrideCombo.SelectedItem is not ComboBoxItem item2 || item2.Tag is not string tag) return;
+            _lastCardsSignature = string.Empty;
+            await _session.SetControllerGyroModeAsync(path, tag);
+        };
+        gyroRow.Children.Add(gyroOverrideCombo);
+        detailsPanel.Children.Add(gyroRow);
+
+        if (c.Type.Contains("Joycon2", StringComparison.OrdinalIgnoreCase))
+        {
+            var optRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,220") };
+            optRow.Children.Add(new TextBlock
+            {
+                Text = L.T("label_optical_mouse_override") + ":",
+                FontSize = 12,
+                Foreground = Brush(_palette.MutedFg),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 10, 0)
+            });
+            var optCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+            Grid.SetColumn(optCombo, 1);
+            foreach (var (key, val) in PerControllerOpticalOptions)
+            {
+                optCombo.Items.Add(new ComboBoxItem { Content = L.T(key), Tag = val });
+            }
+            var optSel = c.OpticalMouseOverride.HasValue ? (c.OpticalMouseOverride.Value ? "true" : "false") : "default";
+            SelectComboByTag(optCombo, optSel);
+            optCombo.SelectionChanged += async (_, _) =>
+            {
+                if (_buildingCards || optCombo.SelectedItem is not ComboBoxItem item2 || item2.Tag is not string tag) return;
+                _lastCardsSignature = string.Empty;
+                await _session.SetControllerOpticalMouseAsync(path, tag);
+            };
+            optRow.Children.Add(optCombo);
+            detailsPanel.Children.Add(optRow);
+        }
 
         if (item.IsPair && item.Secondary != null)
         {

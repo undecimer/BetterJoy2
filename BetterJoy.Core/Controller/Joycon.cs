@@ -175,8 +175,7 @@ public class Joycon : IControllerDevice
     public string BodyColorHex { get; private set; } = "#2D3138";
     public string ButtonColorHex { get; private set; } = "#D8DCE2";
     public string AccentColorHex { get; private set; } = "#4B525E";
-    private float _gyroMouseAccumX;
-    private float _gyroMouseAccumY;
+    private readonly GyroMouseFilter _gyroMouseFilter = new();
 
     private StickDeadZoneCalibration _deadZone;
     private StickDeadZoneCalibration _deadZone2;
@@ -201,6 +200,8 @@ public class Joycon : IControllerDevice
     public IOutputControllerSwitchPro OutSwitchPro { get; }
     public ControllerOutputMode EffectiveOutputMode => Config.EffectiveOutputMode;
     public ControllerOutputMode? OutputModeOverride => Config.OutputModeOverride;
+    public string? GyroModeOverride => Config.GyroModeOverride;
+    public bool? OpticalMouseOverride => Config.OpticalMouseOverride;
     private byte _prevHapticLarge;
     private byte _prevHapticSmall;
     private readonly Lock _updateInputLock = new();
@@ -291,6 +292,8 @@ public class Joycon : IControllerDevice
         SerialNumber = serialNum;
         SerialOrMac = serialNum;
         Config.OutputModeOverride = ControllerModeStore.GetOverride(SerialOrMac);
+        Config.GyroModeOverride = ControllerPrefsStore.GetGyroMode(SerialOrMac);
+        Config.OpticalMouseOverride = ControllerPrefsStore.GetOpticalMouse(SerialOrMac);
         _device = device;
         _rumbles = new RumbleQueue();
         _rumbleBuf = new byte[_stopRumbleBuf.Length];
@@ -1129,6 +1132,45 @@ public class Joycon : IControllerDevice
         }
     }
 
+    public void SetGyroModeOverride(string? mode, bool persist = true)
+    {
+        var normalized = ControllerPrefsStore.NormalizeGyroMode(mode);
+        Config.GyroModeOverride = normalized;
+        _gyroMouseFilter.Reset();
+        if (persist)
+        {
+            ControllerPrefsStore.SetGyroMode(SerialOrMac, normalized);
+        }
+
+        if (IsJoined && Other != null && Other != this)
+        {
+            Other.Config.GyroModeOverride = normalized;
+            Other._gyroMouseFilter.Reset();
+            if (persist)
+            {
+                ControllerPrefsStore.SetGyroMode(Other.SerialOrMac, normalized);
+            }
+        }
+    }
+
+    public void SetOpticalMouseOverride(bool? enabled, bool persist = true)
+    {
+        Config.OpticalMouseOverride = enabled;
+        if (persist)
+        {
+            ControllerPrefsStore.SetOpticalMouse(SerialOrMac, enabled);
+        }
+
+        if (IsJoined && Other != null && Other != this)
+        {
+            Other.Config.OpticalMouseOverride = enabled;
+            if (persist)
+            {
+                ControllerPrefsStore.SetOpticalMouse(Other.SerialOrMac, enabled);
+            }
+        }
+    }
+
     private void UpdateInput()
     {
         if (IsJoined && !IsLeft)
@@ -1711,78 +1753,85 @@ public class Joycon : IControllerDevice
             }
         }
 
-        if (IsGyroFeatureTarget())
+        var gyroMode = ResolveEffectiveGyroMode();
+        if (string.Equals(gyroMode, "none", StringComparison.OrdinalIgnoreCase))
+        {
+            _gyroMouseFilter.Reset();
+        }
+        else
         {
             float dt = _AHRS.SamplePeriod;
 
-            if (Config.ExtraGyroFeature.StartsWith("joy"))
+            if (gyroMode.StartsWith("joy", StringComparison.OrdinalIgnoreCase))
             {
                 if (Settings.Value("active_gyro") == "0" || ActiveGyro)
                 {
+                    var corrected = _gyroMouseFilter.UpdateAndGetCorrectedGyro(_motion.Gyroscope, _motion.Accelerometer);
                     GetMainAndOtherController(out Joycon mainController, out var _);
-                    ref var controlStick = ref (Config.ExtraGyroFeature == "joy_left" ? ref mainController._stick : ref mainController._stick2);
+                    ref var controlStick = ref (string.Equals(gyroMode, "joy_left", StringComparison.OrdinalIgnoreCase)
+                        ? ref mainController._stick
+                        : ref mainController._stick2);
 
-                    float dx, dy;
-                    if (Config.UseFilteredMotion)
-                    {
-                        dx = Config.GyroStickSensitivity[0] * (_curRotation[1] - _curRotation[4]); // yaw
-                        dy = -(Config.GyroStickSensitivity[1] * (_curRotation[0] - _curRotation[3])); // pitch
-                    }
-                    else
-                    {
-                        dx = Config.GyroStickSensitivity[0] * (_motion.Gyroscope.Z * dt); // yaw
-                        dy = -(Config.GyroStickSensitivity[1] * (_motion.Gyroscope.Y * dt)); // pitch
-                    }
+                    var dx = Config.GyroStickSensitivity[0] * (corrected.Z * GyroMouseFilter.DegToRad * dt);
+                    var dy = -(Config.GyroStickSensitivity[1] * (corrected.Y * GyroMouseFilter.DegToRad * dt));
 
-                    controlStick.X = Math.Clamp(controlStick.X / Config.GyroStickReduction + dx, -1.0f, 1.0f);
-                    controlStick.Y = Math.Clamp(controlStick.Y / Config.GyroStickReduction + dy, -1.0f, 1.0f);
+                    if (float.IsFinite(dx) && float.IsFinite(dy))
+                    {
+                        controlStick.X = Math.Clamp(controlStick.X / Config.GyroStickReduction + dx, -1.0f, 1.0f);
+                        controlStick.Y = Math.Clamp(controlStick.Y / Config.GyroStickReduction + dy, -1.0f, 1.0f);
+                    }
                 }
             }
-            else if (Config.ExtraGyroFeature == "mouse")
+            else if (string.Equals(gyroMode, "mouse", StringComparison.OrdinalIgnoreCase))
             {
-                // gyro data is in degrees/s
                 if (Settings.Value("active_gyro") == "0" || ActiveGyro)
                 {
-                    float rawDx, rawDy;
+                    var (dx, dy) = _gyroMouseFilter.Process(
+                        _motion.Gyroscope,
+                        _motion.Accelerometer,
+                        dt,
+                        Config.GyroMouseSensitivity[0],
+                        Config.GyroMouseSensitivity[1]);
 
-                    if (Config.UseFilteredMotion)
+                    if (dx != 0 || dy != 0)
                     {
-                        rawDx = Config.GyroMouseSensitivity[0] * (_curRotation[1] - _curRotation[4]); // yaw
-                        rawDy = -(Config.GyroMouseSensitivity[1] * (_curRotation[0] - _curRotation[3])); // pitch
-                    }
-                    else
-                    {
-                        rawDx = Config.GyroMouseSensitivity[0] * (_motion.Gyroscope.Z * dt);
-                        rawDy = -(Config.GyroMouseSensitivity[1] * (_motion.Gyroscope.Y * dt));
-                    }
-
-                    if (float.IsFinite(rawDx) && float.IsFinite(rawDy))
-                    {
-                        _gyroMouseAccumX += Math.Clamp(rawDx, -120f, 120f);
-                        _gyroMouseAccumY += Math.Clamp(rawDy, -120f, 120f);
-                        var dx = (int)_gyroMouseAccumX;
-                        var dy = (int)_gyroMouseAccumY;
-                        _gyroMouseAccumX -= dx;
-                        _gyroMouseAccumY -= dy;
-                        if (dx != 0 || dy != 0)
-                        {
-                            RuntimeContext.InputInjector.MoveMouseBy(dx, dy);
-                        }
+                        RuntimeContext.InputInjector.MoveMouseBy(dx, dy);
                     }
                 }
             }
         }
     }
 
+    private string ResolveEffectiveGyroMode()
+    {
+        if (!string.IsNullOrWhiteSpace(Config.GyroModeOverride))
+        {
+            return Config.GyroModeOverride;
+        }
+
+        if (!IsGyroFeatureTarget())
+        {
+            return "none";
+        }
+
+        return string.IsNullOrWhiteSpace(Config.ExtraGyroFeature) ? "none" : Config.ExtraGyroFeature;
+    }
+
     private bool IsGyroFeatureTarget()
     {
-        if (string.IsNullOrWhiteSpace(Config.GyroTarget) ||
-            string.Equals(Config.GyroTarget, "all", StringComparison.OrdinalIgnoreCase))
+        var target = string.IsNullOrWhiteSpace(Config.GyroTarget) ? "p1" : Config.GyroTarget.Trim();
+        if (string.Equals(target, "p1", StringComparison.OrdinalIgnoreCase))
+        {
+            var playerIdx = RuntimeContext.Mgr?.GetLogicalPlayerIndex(this) ?? PadId;
+            return playerIdx == 0 && IsPrimaryGyro;
+        }
+
+        if (string.Equals(target, "all", StringComparison.OrdinalIgnoreCase))
         {
             return IsPrimaryGyro;
         }
 
-        return string.Equals(SerialOrMac, Config.GyroTarget, StringComparison.OrdinalIgnoreCase);
+        return string.Equals(SerialOrMac, target, StringComparison.OrdinalIgnoreCase);
     }
 
     private void DoThingsWithButtons()

@@ -221,6 +221,60 @@ public sealed class BackendSession : IDisposable
         await RefreshStatusAsync().ConfigureAwait(false);
     }
 
+    public async Task SetControllerGyroModeAsync(string path, string modeTag)
+    {
+        try
+        {
+            if (UsingDaemon)
+            {
+                var resp = await _ipcClient.CallAsync(new IpcRequest("controller.gyro", path, modeTag)).ConfigureAwait(false);
+                if (!resp.Ok)
+                {
+                    throw new InvalidOperationException(resp.Error);
+                }
+            }
+            else
+            {
+                _inProcessEngine?.SetControllerGyroMode(path, modeTag);
+            }
+
+            AppendLog($"Controller gyro mode updated: {modeTag}");
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"Failed to set controller gyro mode: {ex.Message}");
+        }
+
+        await RefreshStatusAsync().ConfigureAwait(false);
+    }
+
+    public async Task SetControllerOpticalMouseAsync(string path, string stateTag)
+    {
+        try
+        {
+            if (UsingDaemon)
+            {
+                var resp = await _ipcClient.CallAsync(new IpcRequest("controller.optical_mouse", path, stateTag)).ConfigureAwait(false);
+                if (!resp.Ok)
+                {
+                    throw new InvalidOperationException(resp.Error);
+                }
+            }
+            else
+            {
+                _inProcessEngine?.SetControllerOpticalMouse(path, stateTag);
+            }
+
+            AppendLog($"Controller optical mouse updated: {stateTag}");
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"Failed to set optical mouse mode: {ex.Message}");
+        }
+
+        await RefreshStatusAsync().ConfigureAwait(false);
+    }
+
     public async Task<string?> PairSwitch2Async(int timeoutSec = 15)
     {
         AppendLog($"Starting Switch 2 BLE pairing scan ({timeoutSec}s)...");
@@ -373,6 +427,10 @@ public sealed class BackendSession : IDisposable
         AppendLog(LinuxBleScanner.HasSystemBluetoothAdapter()
             ? "[OK] Bluetooth adapter detected"
             : "[WARN] No Bluetooth adapter in /sys/class/bluetooth (USB-C still works)");
+
+        AppendLog(LinuxSystemSetup.AreBleIntervalsOptimized()
+            ? "[OK] BlueZ [LE] low-latency polling intervals configured (67–133 Hz)"
+            : "[INFO] BlueZ [LE] polling intervals at default (~18 Hz) — click 'Update System Rules' to optimize to 67–133 Hz");
     }
 
     public void AppendLog(string line)

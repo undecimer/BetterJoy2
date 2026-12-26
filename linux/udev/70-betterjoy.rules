@@ -1,4 +1,4 @@
-# BetterJoy2-Rules-Version: 2
+# BetterJoy2-Rules-Version: 3
 # BetterJoy2 Linux udev rules — runs BEFORE 73-seat-late.rules so TAG+="uaccess"
 # applies POSIX RW ACLs for Nintendo Switch 1, Switch 2 & NSO devices and /dev/uinput.
 # Companion rule: 99-betterjoy-uinput.rules keeps /dev/uinput MODE="0660" after 80-dotool.rules.
@@ -19,3 +19,7 @@ SUBSYSTEM=="hidraw", KERNELS=="*054C:*", TAG+="uaccess"
 # Nintendo Switch 1 & Switch 2 evdev nodes (allows EVIOCGRAB hiding to prevent double input)
 SUBSYSTEM=="input", KERNEL=="event*", ATTRS{id/vendor}=="057e", TAG+="uaccess"
 SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="057e", TAG+="uaccess"
+
+# Classify BetterJoy2 battery-only UHID nodes (1d6b:b110) as gaming-input for UPower / GNOME Settings / KDE
+# Matches only the parent input[0-9]* node (not event*) so Steam/SDL never sees a phantom gamepad.
+SUBSYSTEM=="input", KERNEL=="input[0-9]*", ATTRS{id/vendor}=="1d6b", ATTRS{id/product}=="b110", ENV{ID_INPUT_JOYSTICK}="1", ENV{ID_INPUT_KEY}=""

@@ -71,8 +71,7 @@ public class Switch2Device : IControllerDevice
     private float _mouseAccumY;
     private int _ownMouseFlags;
     private int _prevCombinedMouseFlags;
-    private float _gyroMouseAccumX;
-    private float _gyroMouseAccumY;
+    private readonly GyroMouseFilter _gyroMouseFilter = new();
     private bool _loggedBatteryOnce;
 
     private readonly ISwitch2AudioBridge? _audioStreamer;
@@ -93,6 +92,8 @@ public class Switch2Device : IControllerDevice
     public IOutputControllerSwitchPro OutSwitchPro { get; }
     public ControllerOutputMode EffectiveOutputMode => Config.EffectiveOutputMode;
     public ControllerOutputMode? OutputModeOverride => Config.OutputModeOverride;
+    public string? GyroModeOverride => Config.GyroModeOverride;
+    public bool? OpticalMouseOverride => Config.OpticalMouseOverride;
     private byte _prevHapticLarge;
     private byte _prevHapticSmall;
     public int PacketCounter { get; set; }
@@ -192,6 +193,8 @@ public class Switch2Device : IControllerDevice
         }
 
         Config.OutputModeOverride = ControllerModeStore.GetOverride(SerialOrMac);
+        Config.GyroModeOverride = ControllerPrefsStore.GetGyroMode(SerialOrMac);
+        Config.OpticalMouseOverride = ControllerPrefsStore.GetOpticalMouse(SerialOrMac);
 
         OutXbox = RuntimeContext.GamepadFactory.CreateXbox360(name: GetControllerName(), mac: SerialOrMac);
         OutXbox.FeedbackReceived += ReceiveRumble;
@@ -610,6 +613,26 @@ public class Switch2Device : IControllerDevice
             return;
         }
 
+        if (!Config.EffectiveOpticalMouseEnabled)
+        {
+            if (_mouseActive || _ownMouseFlags != 0 || _prevCombinedMouseFlags != 0)
+            {
+                _ownMouseFlags = 0;
+                var combined = CombinedMouseFlags();
+                if ((combined & 1) == 0 && (_prevCombinedMouseFlags & 1) != 0)
+                    RuntimeContext.InputInjector.MouseButtonUp(MouseButton.Left);
+                if ((combined & 2) == 0 && (_prevCombinedMouseFlags & 2) != 0)
+                    RuntimeContext.InputInjector.MouseButtonUp(MouseButton.Right);
+                if ((combined & 4) == 0 && (_prevCombinedMouseFlags & 4) != 0)
+                    RuntimeContext.InputInjector.MouseButtonUp(MouseButton.Middle);
+                _prevCombinedMouseFlags = combined;
+                _mouseActive = false;
+                _mouseAccumX = 0f;
+                _mouseAccumY = 0f;
+            }
+            return;
+        }
+
         var active = input.MouseDistance != 0 && input.MouseDistance < 1000 && input.MouseRoughness < 4000;
         if (!active)
         {
@@ -895,27 +918,42 @@ public class Switch2Device : IControllerDevice
 
     private bool IsGyroFeatureTarget()
     {
-        if (string.IsNullOrWhiteSpace(Config.GyroTarget) ||
-            string.Equals(Config.GyroTarget, "all", StringComparison.OrdinalIgnoreCase))
+        var target = string.IsNullOrWhiteSpace(Config.GyroTarget) ? "p1" : Config.GyroTarget.Trim();
+        if (string.Equals(target, "p1", StringComparison.OrdinalIgnoreCase))
+        {
+            var playerIdx = RuntimeContext.Mgr?.GetLogicalPlayerIndex(this) ?? PadId;
+            return playerIdx == 0 && IsPrimaryGyro;
+        }
+
+        if (string.Equals(target, "all", StringComparison.OrdinalIgnoreCase))
         {
             return IsPrimaryGyro;
         }
 
-        return string.Equals(SerialOrMac, Config.GyroTarget, StringComparison.OrdinalIgnoreCase);
+        return string.Equals(SerialOrMac, target, StringComparison.OrdinalIgnoreCase);
     }
 
-    private void ProcessExtraGyroFeature()
+    private string ResolveEffectiveGyroMode()
     {
-        if (string.IsNullOrWhiteSpace(Config.ExtraGyroFeature) ||
-            string.Equals(Config.ExtraGyroFeature, "none", StringComparison.OrdinalIgnoreCase))
+        if (!string.IsNullOrWhiteSpace(Config.GyroModeOverride))
         {
-            _gyroMouseAccumX = 0f;
-            _gyroMouseAccumY = 0f;
-            return;
+            return Config.GyroModeOverride;
         }
 
         if (!IsGyroFeatureTarget())
         {
+            return "none";
+        }
+
+        return string.IsNullOrWhiteSpace(Config.ExtraGyroFeature) ? "none" : Config.ExtraGyroFeature;
+    }
+
+    private void ProcessExtraGyroFeature()
+    {
+        var mode = ResolveEffectiveGyroMode();
+        if (string.Equals(mode, "none", StringComparison.OrdinalIgnoreCase))
+        {
+            _gyroMouseFilter.Reset();
             return;
         }
 
@@ -926,58 +964,30 @@ public class Switch2Device : IControllerDevice
         }
 
         var dt = Math.Clamp(_AHRS.SamplePeriod, 0.001f, 0.1f);
-        if (string.Equals(Config.ExtraGyroFeature, "mouse", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(mode, "mouse", StringComparison.OrdinalIgnoreCase))
         {
-            float rawDx;
-            float rawDy;
-            if (Config.UseFilteredMotion)
-            {
-                rawDx = Config.GyroMouseSensitivity[0] * (_curRotation[1] - _curRotation[4]);
-                rawDy = -(Config.GyroMouseSensitivity[1] * (_curRotation[0] - _curRotation[3]));
-            }
-            else
-            {
-                rawDx = Config.GyroMouseSensitivity[0] * (_motion.Gyroscope.Z * dt);
-                rawDy = -(Config.GyroMouseSensitivity[1] * (_motion.Gyroscope.Y * dt));
-            }
-
-            if (!float.IsFinite(rawDx) || !float.IsFinite(rawDy))
-            {
-                return;
-            }
-
-            _gyroMouseAccumX += Math.Clamp(rawDx, -120f, 120f);
-            _gyroMouseAccumY += Math.Clamp(rawDy, -120f, 120f);
-
-            var moveX = (int)_gyroMouseAccumX;
-            var moveY = (int)_gyroMouseAccumY;
-            _gyroMouseAccumX -= moveX;
-            _gyroMouseAccumY -= moveY;
+            var (moveX, moveY) = _gyroMouseFilter.Process(
+                _motion.Gyroscope,
+                _motion.Accelerometer,
+                dt,
+                Config.GyroMouseSensitivity[0],
+                Config.GyroMouseSensitivity[1]);
 
             if (moveX != 0 || moveY != 0)
             {
                 RuntimeContext.InputInjector.MoveMouseBy(moveX, moveY);
             }
         }
-        else if (Config.ExtraGyroFeature.StartsWith("joy", StringComparison.OrdinalIgnoreCase))
+        else if (mode.StartsWith("joy", StringComparison.OrdinalIgnoreCase))
         {
+            var corrected = _gyroMouseFilter.UpdateAndGetCorrectedGyro(_motion.Gyroscope, _motion.Accelerometer);
             var main = Other != null && !IsLeft ? Other : this;
-            ref var controlStick = ref (string.Equals(Config.ExtraGyroFeature, "joy_left", StringComparison.OrdinalIgnoreCase)
+            ref var controlStick = ref (string.Equals(mode, "joy_left", StringComparison.OrdinalIgnoreCase)
                 ? ref main._stick
                 : ref main._stick2);
 
-            float dx;
-            float dy;
-            if (Config.UseFilteredMotion)
-            {
-                dx = Config.GyroStickSensitivity[0] * (_curRotation[1] - _curRotation[4]);
-                dy = -(Config.GyroStickSensitivity[1] * (_curRotation[0] - _curRotation[3]));
-            }
-            else
-            {
-                dx = Config.GyroStickSensitivity[0] * (_motion.Gyroscope.Z * dt);
-                dy = -(Config.GyroStickSensitivity[1] * (_motion.Gyroscope.Y * dt));
-            }
+            var dx = Config.GyroStickSensitivity[0] * (corrected.Z * GyroMouseFilter.DegToRad * dt);
+            var dy = -(Config.GyroStickSensitivity[1] * (corrected.Y * GyroMouseFilter.DegToRad * dt));
 
             if (float.IsFinite(dx) && float.IsFinite(dy))
             {
@@ -1705,6 +1715,45 @@ public class Switch2Device : IControllerDevice
         if (IsDeviceReady)
         {
             ConnectViGEm();
+        }
+    }
+
+    public void SetGyroModeOverride(string? mode, bool persist = true)
+    {
+        var normalized = ControllerPrefsStore.NormalizeGyroMode(mode);
+        Config.GyroModeOverride = normalized;
+        _gyroMouseFilter.Reset();
+        if (persist)
+        {
+            ControllerPrefsStore.SetGyroMode(SerialOrMac, normalized);
+        }
+
+        if (IsJoined && Other != null && Other != this)
+        {
+            Other.Config.GyroModeOverride = normalized;
+            Other._gyroMouseFilter.Reset();
+            if (persist)
+            {
+                ControllerPrefsStore.SetGyroMode(Other.SerialOrMac, normalized);
+            }
+        }
+    }
+
+    public void SetOpticalMouseOverride(bool? enabled, bool persist = true)
+    {
+        Config.OpticalMouseOverride = enabled;
+        if (persist)
+        {
+            ControllerPrefsStore.SetOpticalMouse(SerialOrMac, enabled);
+        }
+
+        if (IsJoined && Other != null && Other != this)
+        {
+            Other.Config.OpticalMouseOverride = enabled;
+            if (persist)
+            {
+                ControllerPrefsStore.SetOpticalMouse(Other.SerialOrMac, enabled);
+            }
         }
     }
 

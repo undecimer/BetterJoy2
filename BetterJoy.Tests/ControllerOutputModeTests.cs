@@ -6,6 +6,7 @@ using Xunit;
 
 namespace BetterJoy.Tests;
 
+[Collection("SettingsPath")]
 public sealed class ControllerOutputModeTests
 {
     [Fact]

@@ -31,6 +31,8 @@ public interface IControllerDevice
     IOutputControllerSwitchPro OutSwitchPro { get; }
     ControllerOutputMode EffectiveOutputMode { get; }
     ControllerOutputMode? OutputModeOverride { get; }
+    string? GyroModeOverride { get; }
+    bool? OpticalMouseOverride { get; }
     int PacketCounter { get; set; }
     int PadId { get; }
     MacAddress MacAddress { get; }
@@ -74,6 +76,8 @@ public interface IControllerDevice
     void ConnectViGEm();
     void DisconnectViGEm();
     void SetOutputModeOverride(ControllerOutputMode? modeOverride, bool persist = true);
+    void SetGyroModeOverride(string? mode, bool persist = true);
+    void SetOpticalMouseOverride(bool? enabled, bool persist = true);
     void SetRumble(float lowFreq, float highFreq, float lowAmplitude, float highAmplitude);
     void SetHdRumble(SwitchHdRumbleStereo stereo);
     void ReceiveRumble(RumbleFeedbackEventArgs e);

@@ -26,9 +26,10 @@ public sealed record SystemRulesUpgradeResult(
 
 public static class LinuxSystemSetup
 {
-    public const int CurrentUdevRulesVersion = 2;
+    public const int CurrentUdevRulesVersion = 3;
     public const string DefaultRules70Path = "/etc/udev/rules.d/70-betterjoy.rules";
     public const string DefaultRules99Path = "/etc/udev/rules.d/99-betterjoy-uinput.rules";
+    public const string DefaultBluetoothConfPath = "/etc/bluetooth/main.conf";
 
     private const string VersionPrefix = "# BetterJoy2-Rules-Version:";
 
@@ -103,6 +104,50 @@ public static class LinuxSystemSetup
         return false;
     }
 
+    public static bool AreBleIntervalsOptimized(string confPath = DefaultBluetoothConfPath)
+    {
+        if (!File.Exists(confPath))
+        {
+            return false;
+        }
+
+        try
+        {
+            var inLe = false;
+            var hasMin = false;
+            var hasMax = false;
+            var hasLat = false;
+            foreach (var raw in File.ReadLines(confPath))
+            {
+                var line = raw.Trim();
+                if (line.Length == 0 || line.StartsWith('#')) continue;
+                if (line.StartsWith('[') && line.EndsWith(']'))
+                {
+                    inLe = string.Equals(line, "[LE]", StringComparison.OrdinalIgnoreCase);
+                    continue;
+                }
+                if (!inLe) continue;
+                if (line.StartsWith("MinConnectionInterval", StringComparison.OrdinalIgnoreCase) && line.Contains('='))
+                {
+                    if (int.TryParse(line[(line.IndexOf('=') + 1)..].Trim(), out var v) && v > 0 && v <= 12) hasMin = true;
+                }
+                else if (line.StartsWith("MaxConnectionInterval", StringComparison.OrdinalIgnoreCase) && line.Contains('='))
+                {
+                    if (int.TryParse(line[(line.IndexOf('=') + 1)..].Trim(), out var v) && v > 0 && v <= 20) hasMax = true;
+                }
+                else if (line.StartsWith("ConnectionLatency", StringComparison.OrdinalIgnoreCase) && line.Contains('='))
+                {
+                    if (int.TryParse(line[(line.IndexOf('=') + 1)..].Trim(), out var v) && v == 0) hasLat = true;
+                }
+            }
+            return hasMin && hasMax && hasLat;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public static SystemRulesStatus CheckStatus(
         string rules70Path = DefaultRules70Path,
         string rules99Path = DefaultRules99Path)
@@ -127,7 +172,7 @@ public static class LinuxSystemSetup
         }
         else if (installedVer < CurrentUdevRulesVersion)
         {
-            summary = $"System udev rules update available (v{installedVer} -> v{CurrentUdevRulesVersion}): enables /dev/uhid native Switch Pro & DualSense HID, 6-axis Gyro & HD Rumble.";
+            summary = $"System udev rules update available (v{installedVer} -> v{CurrentUdevRulesVersion}): enables UPower controller names (gaming-input), low-latency BLE polling (67–133 Hz) & /dev/uhid HD Rumble.";
         }
         else
         {
@@ -178,8 +223,66 @@ public static class LinuxSystemSetup
                 modprobe uinput >/dev/null 2>&1 || true
                 modprobe uhid >/dev/null 2>&1 || true
                 udevadm control --reload-rules
-                udevadm trigger --subsystem-match=misc --subsystem-match=hidraw --subsystem-match=usb --subsystem-match=input || true
+                udevadm trigger --subsystem-match=misc --subsystem-match=hidraw --subsystem-match=usb --subsystem-match=input --subsystem-match=power_supply || true
                 udevadm settle --timeout=3 || true
+                if [ -f /etc/bluetooth/main.conf ] && command -v python3 >/dev/null 2>&1; then
+                  python3 - <<'PY' || true
+                import re
+                path = "/etc/bluetooth/main.conf"
+                with open(path, "r", encoding="utf-8") as f:
+                    text = f.read()
+                desired = {
+                    "MinConnectionInterval": "6",
+                    "MaxConnectionInterval": "12",
+                    "ConnectionLatency": "0",
+                }
+                lines = text.splitlines(True)
+                out = []
+                in_le = False
+                seen_le = False
+                found = set()
+                for line in lines:
+                    s = line.strip()
+                    if s.startswith("[") and s.endswith("]"):
+                        if in_le:
+                            for k, v in desired.items():
+                                if k not in found:
+                                    out.append(f"{k}={v}\n")
+                                    found.add(k)
+                        in_le = s.lower() == "[le]"
+                        if in_le:
+                            seen_le = True
+                        out.append(line)
+                        continue
+                    if in_le:
+                        m = re.match(r"^\s*#?\s*(MinConnectionInterval|MaxConnectionInterval|ConnectionLatency)\s*=", line)
+                        if m:
+                            k = m.group(1)
+                            if k not in found:
+                                # Preserve active user overrides; only set if commented out
+                                if line.lstrip().startswith("#"):
+                                    out.append(f"{k}={desired[k]}\n")
+                                else:
+                                    out.append(line)
+                                found.add(k)
+                            continue
+                    out.append(line)
+                if in_le:
+                    for k, v in desired.items():
+                        if k not in found:
+                            out.append(f"{k}={v}\n")
+                elif not seen_le:
+                    if out and not out[-1].endswith("\n"):
+                        out.append("\n")
+                    out.append("\n[LE]\n")
+                    for k, v in desired.items():
+                        out.append(f"{k}={v}\n")
+                new_text = "".join(out)
+                if new_text != text:
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write(new_text)
+                PY
+                fi
                 """;
             await File.WriteAllTextAsync(scriptPath, applyScript.Replace("\r\n", "\n") + "\n", utf8NoBom, ct);
 
@@ -262,7 +365,7 @@ public static class LinuxSystemSetup
             }
 
             var message = status.IsUpToDate
-                ? $"System udev rules updated to v{status.InstalledRulesVersion}. /dev/uinput and /dev/uhid are active!"
+                ? $"System udev rules updated to v{status.InstalledRulesVersion}. UPower controller names and /dev/uinput + /dev/uhid are active! Reconnect Bluetooth or reboot to apply low-latency BLE polling (67–133 Hz)."
                 : $"Rules installed (v{status.InstalledRulesVersion}), but /dev/uinput or /dev/uhid is not yet accessible. Try replugging your controller or logging out and back in.";
             return new SystemRulesUpgradeResult(status.IsUpToDate, message, status);
         }

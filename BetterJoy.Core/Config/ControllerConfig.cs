@@ -32,7 +32,10 @@ public class ControllerConfig : Config
     public bool ChangeOrientationDoubleClick = true;
     public bool DragToggle = false;
     public string ExtraGyroFeature = "none";
-    public string GyroTarget = "all";
+    public string GyroTarget = "p1";
+    public string? GyroModeOverride;
+    public bool EnableJoycon2OpticalMouse = true;
+    public bool? OpticalMouseOverride;
     public int GyroAnalogSensitivity = 400;
     public bool GyroAnalogSliders = false;
     public bool GyroHoldToggle = true;
@@ -83,6 +86,9 @@ public class ControllerConfig : Config
         DragToggle = config.DragToggle;
         ExtraGyroFeature = config.ExtraGyroFeature;
         GyroTarget = config.GyroTarget;
+        GyroModeOverride = config.GyroModeOverride;
+        EnableJoycon2OpticalMouse = config.EnableJoycon2OpticalMouse;
+        OpticalMouseOverride = config.OpticalMouseOverride;
         GyroAnalogSensitivity = config.GyroAnalogSensitivity;
         GyroAnalogSliders = config.GyroAnalogSliders;
         GyroHoldToggle = config.GyroHoldToggle;
@@ -131,6 +137,7 @@ public class ControllerConfig : Config
         TryUpdateSetting("DragToggle", ref DragToggle);
         TryUpdateSetting("GyroToJoyOrMouse", ref ExtraGyroFeature);
         TryUpdateSetting("GyroTarget", ref GyroTarget);
+        TryUpdateSetting("EnableJoycon2OpticalMouse", ref EnableJoycon2OpticalMouse);
         TryUpdateSetting("GyroAnalogSensitivity", ref GyroAnalogSensitivity);
         TryUpdateSetting("GyroAnalogSliders", ref GyroAnalogSliders);
         TryUpdateSetting("GyroHoldToggle", ref GyroHoldToggle);
@@ -173,6 +180,7 @@ public class ControllerConfig : Config
     }
 
     public ControllerOutputMode EffectiveOutputMode => OutputModeOverride ?? ResolveGlobalOutputMode();
+    public bool EffectiveOpticalMouseEnabled => OpticalMouseOverride ?? EnableJoycon2OpticalMouse;
 
     public override ControllerConfig Clone()
     {

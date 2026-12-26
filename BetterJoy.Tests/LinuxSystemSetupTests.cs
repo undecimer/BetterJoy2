@@ -59,6 +59,31 @@ public sealed class LinuxSystemSetupTests
         Assert.Equal(LinuxSystemSetup.CurrentUdevRulesVersion, LinuxSystemSetup.ParseRulesVersionFromText(content));
         Assert.Contains("KERNEL==\"uhid\"", content, StringComparison.Ordinal);
         Assert.Contains("KERNEL==\"uinput\"", content, StringComparison.Ordinal);
+        if (fileName == "70-betterjoy.rules")
+        {
+            Assert.Contains("KERNEL==\"input[0-9]*\"", content, StringComparison.Ordinal);
+            Assert.Contains("ENV{ID_INPUT_JOYSTICK}=\"1\"", content, StringComparison.Ordinal);
+            Assert.Contains("b110", content, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void AreBleIntervalsOptimized_ParsesLeSectionAccurately()
+    {
+        var tempDir = Directory.CreateTempSubdirectory("bj-bt-test-");
+        try
+        {
+            var conf = Path.Combine(tempDir.FullName, "main.conf");
+            File.WriteAllText(conf, "[LE]\n#MinConnectionInterval=6\n#MaxConnectionInterval=12\n#ConnectionLatency=0\n");
+            Assert.False(LinuxSystemSetup.AreBleIntervalsOptimized(conf));
+
+            File.WriteAllText(conf, "[LE]\nMinConnectionInterval=6\nMaxConnectionInterval=12\nConnectionLatency=0\n");
+            Assert.True(LinuxSystemSetup.AreBleIntervalsOptimized(conf));
+        }
+        finally
+        {
+            tempDir.Delete(recursive: true);
+        }
     }
 
     [Fact]

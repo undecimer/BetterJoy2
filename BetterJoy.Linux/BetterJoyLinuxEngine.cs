@@ -48,7 +48,9 @@ public sealed record ControllerSnapshot(
     string BodyColorHex = "#2D3138",
     string ButtonColorHex = "#E4E7EC",
     string AccentColorHex = "#4B525E",
-    int BatteryPercent = -1);
+    int BatteryPercent = -1,
+    string? GyroModeOverride = null,
+    bool? OpticalMouseOverride = null);
 
 public sealed record EngineStatusSnapshot(
     string Version,
@@ -297,7 +299,9 @@ public sealed class BetterJoyLinuxEngine : IControllerUiHost, IDisposable
                     BodyColorHex: c.BodyColorHex,
                     ButtonColorHex: c.ButtonColorHex,
                     AccentColorHex: c.AccentColorHex,
-                    BatteryPercent: c.BatteryPercent));
+                    BatteryPercent: c.BatteryPercent,
+                    GyroModeOverride: c.GyroModeOverride,
+                    OpticalMouseOverride: c.OpticalMouseOverride));
             }
         }
 
@@ -408,6 +412,43 @@ public sealed class BetterJoyLinuxEngine : IControllerUiHost, IDisposable
             throw new ArgumentException($"Unknown output mode '{modeOrDefault}'. Valid values: default, xbox360, ds4, dualsense, switchpro, none.");
         }
 
+        StateChanged?.Invoke();
+        return true;
+    }
+
+    public bool SetControllerGyroMode(string idOrPath, string? modeOrDefault)
+    {
+        var controller = FindController(idOrPath);
+        if (controller == null) return false;
+
+        controller.SetGyroModeOverride(modeOrDefault);
+        var label = controller.GyroModeOverride ?? "default";
+        _logger.Log($"[P{controller.PadId + 1}] Gyro mode override set to {label}.");
+        StateChanged?.Invoke();
+        return true;
+    }
+
+    public bool SetControllerOpticalMouse(string idOrPath, string? stateOrDefault)
+    {
+        var controller = FindController(idOrPath);
+        if (controller == null) return false;
+
+        bool? enabled = null;
+        if (!string.IsNullOrWhiteSpace(stateOrDefault) &&
+            !string.Equals(stateOrDefault.Trim(), "default", StringComparison.OrdinalIgnoreCase))
+        {
+            if (bool.TryParse(stateOrDefault.Trim(), out var parsed))
+            {
+                enabled = parsed;
+            }
+            else
+            {
+                throw new ArgumentException($"Unknown optical mouse value '{stateOrDefault}'. Valid values: default, true, false.");
+            }
+        }
+
+        controller.SetOpticalMouseOverride(enabled);
+        _logger.Log($"[P{controller.PadId + 1}] Optical desk mouse set to {(enabled.HasValue ? enabled.Value.ToString().ToLowerInvariant() : "default")}.");
         StateChanged?.Invoke();
         return true;
     }

@@ -14,6 +14,7 @@ public sealed class LinuxUinputInjector : IInputInjector, IDisposable
 {
     private readonly ILogger? _logger;
     private readonly object _lock = new();
+    private readonly MouseMotionPacer _pacer;
     private int _fd = -1;
     private bool _initAttempted;
     private bool _disposed;
@@ -21,6 +22,7 @@ public sealed class LinuxUinputInjector : IInputInjector, IDisposable
     public LinuxUinputInjector(ILogger? logger = null)
     {
         _logger = logger;
+        _pacer = new MouseMotionPacer(EmitRelativeMouseImmediate);
     }
 
     private bool EnsureCreated()
@@ -114,6 +116,15 @@ public sealed class LinuxUinputInjector : IInputInjector, IDisposable
 
     public void MoveMouseBy(int dx, int dy)
     {
+        if (dx == 0 && dy == 0)
+        {
+            return;
+        }
+        _pacer.Enqueue(dx, dy);
+    }
+
+    private void EmitRelativeMouseImmediate(int dx, int dy)
+    {
         if ((dx == 0 && dy == 0) || !EnsureCreated())
         {
             return;
@@ -122,13 +133,26 @@ public sealed class LinuxUinputInjector : IInputInjector, IDisposable
         lock (_lock)
         {
             if (_fd < 0) return;
-            Span<InputEvent> evs =
-            [
-                MakeEvent(EV_REL, REL_X, dx),
-                MakeEvent(EV_REL, REL_Y, dy),
-                MakeSyn()
-            ];
-            WriteEvents(_fd, evs);
+            if (dx != 0 && dy != 0)
+            {
+                Span<InputEvent> evs =
+                [
+                    MakeEvent(EV_REL, REL_X, dx),
+                    MakeEvent(EV_REL, REL_Y, dy),
+                    MakeSyn()
+                ];
+                WriteEvents(_fd, evs);
+            }
+            else if (dx != 0)
+            {
+                Span<InputEvent> evs = [MakeEvent(EV_REL, REL_X, dx), MakeSyn()];
+                WriteEvents(_fd, evs);
+            }
+            else
+            {
+                Span<InputEvent> evs = [MakeEvent(EV_REL, REL_Y, dy), MakeSyn()];
+                WriteEvents(_fd, evs);
+            }
         }
     }
 
@@ -199,6 +223,7 @@ public sealed class LinuxUinputInjector : IInputInjector, IDisposable
 
     public void Dispose()
     {
+        _pacer.Dispose();
         lock (_lock)
         {
             if (_disposed) return;

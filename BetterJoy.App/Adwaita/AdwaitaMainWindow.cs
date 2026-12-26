@@ -40,6 +40,22 @@ internal sealed class AdwaitaMainWindow
         ("gyro_joy_right", "joy_right")
     ];
 
+    private static readonly (string Key, string Value)[] PerControllerGyroModes =
+    [
+        ("mode_default_global", "default"),
+        ("gyro_none", "none"),
+        ("gyro_mouse", "mouse"),
+        ("gyro_joy_left", "joy_left"),
+        ("gyro_joy_right", "joy_right")
+    ];
+
+    private static readonly (string Key, string Value)[] PerControllerOpticalOptions =
+    [
+        ("mode_default_global", "default"),
+        ("opt_enabled", "true"),
+        ("opt_disabled", "false")
+    ];
+
     private static readonly (string Key, string Value)[] CloseBehaviorOptions =
     [
         ("close_opt_ask", "ask"),
@@ -86,8 +102,8 @@ internal sealed class AdwaitaMainWindow
     private readonly Dictionary<string, (Adw.SwitchRow Row, string TitleKey, string SubKey)> _switchRows = new(StringComparer.OrdinalIgnoreCase);
     private readonly Adw.ComboRow _gyroModeRow;
     private readonly Adw.ComboRow _gyroTargetRow;
-    private readonly List<string> _gyroTargetValues = ["all"];
-    private string _configuredGyroTarget = "all";
+    private readonly List<string> _gyroTargetValues = ["p1", "all"];
+    private string _configuredGyroTarget = "p1";
     private string _configuredCloseBehavior = "ask";
     private string _lastGyroTargetSig = string.Empty;
 
@@ -515,6 +531,7 @@ internal sealed class AdwaitaMainWindow
             }
         };
         gyroGroup.Add(gyroTargetRow);
+        gyroGroup.Add(CreateSwitchRow("EnableJoycon2OpticalMouse", "set_optical_mouse", "set_optical_mouse_sub"));
         page.Add(gyroGroup);
 
         diagGroup = Adw.PreferencesGroup.New();
@@ -720,7 +737,7 @@ internal sealed class AdwaitaMainWindow
                     }
                 }
 
-                _configuredGyroTarget = cfg.TryGetValue("GyroTarget", out var gt) && !string.IsNullOrWhiteSpace(gt) ? gt : "all";
+                _configuredGyroTarget = cfg.TryGetValue("GyroTarget", out var gt) && !string.IsNullOrWhiteSpace(gt) ? gt : "p1";
                 _lastGyroTargetSig = string.Empty;
                 if (_session.LastStatus != null)
                 {
@@ -862,7 +879,7 @@ internal sealed class AdwaitaMainWindow
         RefreshGyroTargetOptions(status.Controllers);
 
         var sig = string.Join("|", status.Controllers.Select(c =>
-            $"{c.Path}:{c.PlayerNumber}:{c.PadId}:{c.Name}:{c.Transport}:{c.Battery}:{c.BatteryPercent}:{c.Charging}:{c.IsJoined}:{c.JoinedWith ?? ""}:{c.HeadsetConnected}:{c.EffectiveOutputMode}:{c.OutputModeOverride ?? ""}:{c.BodyColorHex}:{c.AccentColorHex}"));
+            $"{c.Path}:{c.PlayerNumber}:{c.PadId}:{c.Name}:{c.Transport}:{c.Battery}:{c.BatteryPercent}:{c.Charging}:{c.IsJoined}:{c.JoinedWith ?? ""}:{c.HeadsetConnected}:{c.EffectiveOutputMode}:{c.OutputModeOverride ?? ""}:{c.GyroModeOverride ?? ""}:{c.OpticalMouseOverride?.ToString() ?? ""}:{c.BodyColorHex}:{c.AccentColorHex}"));
         if (sig == _lastCardsSignature)
         {
             return;
@@ -904,11 +921,12 @@ internal sealed class AdwaitaMainWindow
         _loadingConfig = true;
         try
         {
-            var labels = new List<string> { L.T("set_gyro_all") };
+            var labels = new List<string> { L.T("set_gyro_p1"), L.T("set_gyro_all") };
             _gyroTargetValues.Clear();
+            _gyroTargetValues.Add("p1");
             _gyroTargetValues.Add("all");
 
-            uint selIdx = 0;
+            uint selIdx = string.Equals(_configuredGyroTarget, "all", StringComparison.OrdinalIgnoreCase) ? 1u : 0u;
             foreach (var c in controllers.OrderBy(x => x.PlayerNumber).ThenBy(x => x.PadId))
             {
                 labels.Add($"P{c.PlayerNumber} · {c.Name} ({c.SerialOrMac})");
@@ -1037,6 +1055,69 @@ internal sealed class AdwaitaMainWindow
         };
 
         expander.AddRow(modeRow);
+
+        var gyroOverrideRow = Adw.ComboRow.New();
+        gyroOverrideRow.SetTitle(L.T("label_gyro_override"));
+        gyroOverrideRow.SetModel(Gtk.StringList.New(PerControllerGyroModes.Select(m => L.T(m.Key)).ToArray()));
+        var gyroSelTag = string.IsNullOrWhiteSpace(c.GyroModeOverride) ? "default" : c.GyroModeOverride.ToLowerInvariant();
+        uint gyroSelIdx = 0;
+        for (var i = 0; i < PerControllerGyroModes.Length; i++)
+        {
+            if (string.Equals(PerControllerGyroModes[i].Value, gyroSelTag, StringComparison.OrdinalIgnoreCase))
+            {
+                gyroSelIdx = (uint)i;
+                break;
+            }
+        }
+        gyroOverrideRow.SetSelected(gyroSelIdx);
+        gyroOverrideRow.OnNotify += (sender, args) =>
+        {
+            if (args.Pspec.GetName() != "selected" || _buildingCards || _shuttingDown) return;
+            var idx = (int)gyroOverrideRow.GetSelected();
+            if (idx >= 0 && idx < PerControllerGyroModes.Length)
+            {
+                var tag = PerControllerGyroModes[idx].Value;
+                _ = Task.Run(async () =>
+                {
+                    _lastCardsSignature = string.Empty;
+                    await _session.SetControllerGyroModeAsync(path, tag).ConfigureAwait(false);
+                });
+            }
+        };
+        expander.AddRow(gyroOverrideRow);
+
+        if (c.Type.Contains("Joycon2", StringComparison.OrdinalIgnoreCase))
+        {
+            var optMouseRow = Adw.ComboRow.New();
+            optMouseRow.SetTitle(L.T("label_optical_mouse_override"));
+            optMouseRow.SetModel(Gtk.StringList.New(PerControllerOpticalOptions.Select(m => L.T(m.Key)).ToArray()));
+            var optTag = c.OpticalMouseOverride.HasValue ? (c.OpticalMouseOverride.Value ? "true" : "false") : "default";
+            uint optSelIdx = 0;
+            for (var i = 0; i < PerControllerOpticalOptions.Length; i++)
+            {
+                if (string.Equals(PerControllerOpticalOptions[i].Value, optTag, StringComparison.OrdinalIgnoreCase))
+                {
+                    optSelIdx = (uint)i;
+                    break;
+                }
+            }
+            optMouseRow.SetSelected(optSelIdx);
+            optMouseRow.OnNotify += (sender, args) =>
+            {
+                if (args.Pspec.GetName() != "selected" || _buildingCards || _shuttingDown) return;
+                var idx = (int)optMouseRow.GetSelected();
+                if (idx >= 0 && idx < PerControllerOpticalOptions.Length)
+                {
+                    var tag = PerControllerOpticalOptions[idx].Value;
+                    _ = Task.Run(async () =>
+                    {
+                        _lastCardsSignature = string.Empty;
+                        await _session.SetControllerOpticalMouseAsync(path, tag).ConfigureAwait(false);
+                    });
+                }
+            };
+            expander.AddRow(optMouseRow);
+        }
 
         if (item.IsPair && item.Secondary != null)
         {

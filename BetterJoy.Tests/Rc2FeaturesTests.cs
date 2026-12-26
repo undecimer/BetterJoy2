@@ -1,4 +1,8 @@
+using System.Collections.Generic;
+using System.IO;
+using System.Numerics;
 using BetterJoy.App;
+using BetterJoy.Config;
 using BetterJoy.Controller;
 using BetterJoy.Controller.Switch2;
 using BetterJoy.Hardware.SubCommand;
@@ -10,6 +14,7 @@ using Xunit;
 
 namespace BetterJoy.Tests;
 
+[Collection("SettingsPath")]
 public sealed class Rc2FeaturesTests
 {
     [Theory]
@@ -185,6 +190,106 @@ public sealed class Rc2FeaturesTests
         Assert.Equal(0x0C, LinuxUhidBatteryDevice.BatteryReportDescriptor[1]);
         // Ends with End Collection (0xC0)
         Assert.Equal(0xC0, LinuxUhidBatteryDevice.BatteryReportDescriptor[^1]);
+    }
+
+    [Fact]
+    public void GyroMouseFilter_AutoZeroesRestingBiasAndEliminatesDrift()
+    {
+        var filter = new GyroMouseFilter();
+        var bias = new Vector3(0.21f, -0.56f, -0.85f);
+        var flatAccel = new Vector3(0f, 0f, 1f);
+
+        // Feed 40 resting samples (~0.6s) — should lock bias and emit 0 pixels throughout.
+        var totalX = 0;
+        var totalY = 0;
+        for (var i = 0; i < 40; i++)
+        {
+            var (dx, dy) = filter.Process(bias, flatAccel, 0.016f, 1200f, 800f);
+            totalX += dx;
+            totalY += dy;
+        }
+        Assert.True(filter.IsBiasLocked);
+        Assert.Equal(0, totalX);
+        Assert.Equal(0, totalY);
+
+        // Micro-noise below deadzone stays 0.
+        var (nx, ny) = filter.Process(bias + new Vector3(0f, 0.4f, -0.35f), flatAccel, 0.016f, 1200f, 800f);
+        Assert.Equal(0, nx);
+        Assert.Equal(0, ny);
+
+        // Real deliberate rotation moves smoothly in expected direction.
+        var moveX = 0;
+        var moveY = 0;
+        for (var i = 0; i < 10; i++)
+        {
+            var (dx, dy) = filter.Process(bias + new Vector3(0f, -30f, 40f), flatAccel, 0.016f, 1200f, 800f);
+            moveX += dx;
+            moveY += dy;
+        }
+        Assert.True(moveX > 50, $"Expected positive X movement, got {moveX}");
+        Assert.True(moveY > 30, $"Expected positive Y movement, got {moveY}");
+    }
+
+    [Fact]
+    public void MouseMotionPacer_PreservesExactTotalAcrossSubstepsAndFastPassthrough()
+    {
+        // Fast USB-C cadence (<= 8.5 ms) -> emits 1:1 immediately
+        var fastTime = 0.0;
+        var fastEmits = new List<(int X, int Y)>();
+        using (var fast = new MouseMotionPacer((x, y) => fastEmits.Add((x, y)), startBackgroundThread: false, clockMs: () => fastTime))
+        {
+            fastTime = 0.0;
+            fast.Enqueue(5, -3);
+            fastTime = 4.0;
+            fast.Enqueue(7, -2);
+        }
+        Assert.Equal([(5, -3), (7, -2)], fastEmits);
+
+        // Coarse BLE cadence (~55 ms) -> subdivides with exact pixel sum preserved
+        var bleTime = 0.0;
+        var bleEmits = new List<(int X, int Y)>();
+        using (var ble = new MouseMotionPacer((x, y) => { lock (bleEmits) bleEmits.Add((x, y)); }, startBackgroundThread: true, clockMs: () => bleTime))
+        {
+            bleTime = 0.0;
+            ble.Enqueue(10, 0);
+            bleTime = 55.0;
+            ble.Enqueue(24, -18);
+            while (ble.FlushOneStep()) { }
+        }
+        int sumX = 0, sumY = 0;
+        lock (bleEmits)
+        {
+            foreach (var (x, y) in bleEmits) { sumX += x; sumY += y; }
+        }
+        Assert.Equal(34, sumX);
+        Assert.Equal(-18, sumY);
+    }
+
+    [Fact]
+    public void ControllerPrefsStore_RoundTripsAndClearsOverrides()
+    {
+        var origPath = Settings.SettingsPath;
+        var tempDir = Directory.CreateTempSubdirectory("bj-prefs-test-");
+        try
+        {
+            Settings.SettingsPath = Path.Combine(tempDir.FullName, "settings");
+            const string mac = "98:E2:55:9F:AA:BB";
+
+            ControllerPrefsStore.SetGyroMode(mac, "mouse");
+            ControllerPrefsStore.SetOpticalMouse(mac, false);
+            Assert.Equal("mouse", ControllerPrefsStore.GetGyroMode(mac));
+            Assert.Equal(false, ControllerPrefsStore.GetOpticalMouse(mac));
+
+            ControllerPrefsStore.SetGyroMode(mac, "default");
+            ControllerPrefsStore.SetOpticalMouse(mac, null);
+            Assert.Null(ControllerPrefsStore.GetGyroMode(mac));
+            Assert.Null(ControllerPrefsStore.GetOpticalMouse(mac));
+        }
+        finally
+        {
+            Settings.SettingsPath = origPath;
+            tempDir.Delete(recursive: true);
+        }
     }
 
     private static bool ContainsColorApprox(byte[] rgba, byte r, byte g, byte b, int tol)

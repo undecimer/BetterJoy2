@@ -1,4 +1,4 @@
-# BetterJoy2-Rules-Version: 2
+# BetterJoy2-Rules-Version: 3
 # BetterJoy2 uinput/uhid mode override — runs AFTER 80-dotool.rules (which sets MODE="0620")
 # so the POSIX ACL mask preserves the read bit granted by TAG+="uaccess" in 70-betterjoy.rules.
 KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", GROUP="input", MODE="0660"

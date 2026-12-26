@@ -41,7 +41,7 @@ public sealed partial class MainWindow : Window, IBetterJoyDesktopWindow
     private bool _loadingConfig;
     private bool _buildingCards;
     private string _lastCardsSignature = string.Empty;
-    private string _configuredGyroTarget = "all";
+    private string _configuredGyroTarget = "p1";
     private string _configuredCloseBehavior = "ask";
     private string _lastGyroTargetSig = string.Empty;
     private bool _shuttingDown;
@@ -247,7 +247,7 @@ public sealed partial class MainWindow : Window, IBetterJoyDesktopWindow
         RefreshGyroTargetOptions(status.Controllers);
 
         var sig = string.Join("|", status.Controllers.Select(c =>
-            $"{c.Path}:{c.PlayerNumber}:{c.PadId}:{c.Name}:{c.Transport}:{c.Battery}:{c.BatteryPercent}:{c.Charging}:{c.IsJoined}:{c.JoinedWith ?? ""}:{c.HeadsetConnected}:{c.EffectiveOutputMode}:{c.OutputModeOverride ?? ""}:{c.BodyColorHex}:{c.AccentColorHex}"));
+            $"{c.Path}:{c.PlayerNumber}:{c.PadId}:{c.Name}:{c.Transport}:{c.Battery}:{c.BatteryPercent}:{c.Charging}:{c.IsJoined}:{c.JoinedWith ?? ""}:{c.HeadsetConnected}:{c.EffectiveOutputMode}:{c.OutputModeOverride ?? ""}:{c.GyroModeOverride ?? ""}:{c.OpticalMouseOverride?.ToString() ?? ""}:{c.BodyColorHex}:{c.AccentColorHex}"));
         if (sig == _lastCardsSignature)
         {
             return;
@@ -280,8 +280,9 @@ public sealed partial class MainWindow : Window, IBetterJoyDesktopWindow
         try
         {
             CmbGyroTarget.Items.Clear();
+            CmbGyroTarget.Items.Add(new ComboBoxItem { Content = L.T("set_gyro_p1"), Tag = "p1" });
             CmbGyroTarget.Items.Add(new ComboBoxItem { Content = L.T("set_gyro_all"), Tag = "all" });
-            var sel = 0;
+            var sel = string.Equals(_configuredGyroTarget, "all", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
             foreach (var c in controllers.OrderBy(x => x.PlayerNumber).ThenBy(x => x.PadId))
             {
                 CmbGyroTarget.Items.Add(new ComboBoxItem { Content = $"P{c.PlayerNumber} · {c.Name} ({c.SerialOrMac})", Tag = c.SerialOrMac });
@@ -423,6 +424,61 @@ public sealed partial class MainWindow : Window, IBetterJoyDesktopWindow
         };
         modeRow.Children.Add(modeCombo);
         detailsPanel.Children.Add(modeRow);
+
+        var gyroOverrideRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+        gyroOverrideRow.Children.Add(new TextBlock
+        {
+            Text = L.T("label_gyro_override") + ":",
+            FontSize = 11,
+            Foreground = new SolidColorBrush(Color.Parse("#94A3B8")),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 0)
+        });
+        var gyroCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, FontSize = 11, Padding = new Thickness(8, 3) };
+        Grid.SetColumn(gyroCombo, 1);
+        (string Key, string Tag)[] gyroItems =
+        [
+            ("mode_default_global", "default"),
+            ("gyro_none", "none"),
+            ("gyro_mouse", "mouse"),
+            ("gyro_joy_left", "joy_left"),
+            ("gyro_joy_right", "joy_right")
+        ];
+        foreach (var (gk, gt) in gyroItems) gyroCombo.Items.Add(new ComboBoxItem { Content = L.T(gk), Tag = gt });
+        SelectComboByTag(gyroCombo, string.IsNullOrWhiteSpace(c.GyroModeOverride) ? "default" : c.GyroModeOverride.ToLowerInvariant());
+        gyroCombo.SelectionChanged += async (_, _) =>
+        {
+            if (_buildingCards || gyroCombo.SelectedItem is not ComboBoxItem item2 || item2.Tag is not string tag) return;
+            await SetControllerGyroModeAsync(c.Path, tag);
+        };
+        gyroOverrideRow.Children.Add(gyroCombo);
+        detailsPanel.Children.Add(gyroOverrideRow);
+
+        if (c.Type.Contains("Joycon2", StringComparison.OrdinalIgnoreCase))
+        {
+            var optRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+            optRow.Children.Add(new TextBlock
+            {
+                Text = L.T("label_optical_mouse_override") + ":",
+                FontSize = 11,
+                Foreground = new SolidColorBrush(Color.Parse("#94A3B8")),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 8, 0)
+            });
+            var optCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, FontSize = 11, Padding = new Thickness(8, 3) };
+            Grid.SetColumn(optCombo, 1);
+            optCombo.Items.Add(new ComboBoxItem { Content = L.T("mode_default_global"), Tag = "default" });
+            optCombo.Items.Add(new ComboBoxItem { Content = L.T("opt_enabled"), Tag = "true" });
+            optCombo.Items.Add(new ComboBoxItem { Content = L.T("opt_disabled"), Tag = "false" });
+            SelectComboByTag(optCombo, c.OpticalMouseOverride.HasValue ? (c.OpticalMouseOverride.Value ? "true" : "false") : "default");
+            optCombo.SelectionChanged += async (_, _) =>
+            {
+                if (_buildingCards || optCombo.SelectedItem is not ComboBoxItem item2 || item2.Tag is not string tag) return;
+                await SetControllerOpticalMouseAsync(c.Path, tag);
+            };
+            optRow.Children.Add(optCombo);
+            detailsPanel.Children.Add(optRow);
+        }
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         var locateBtn = new Button { Content = L.T("btn_locate"), Classes = { "ghost" }, FontSize = 11, Padding = new Thickness(9, 5) };
@@ -692,7 +748,8 @@ public sealed partial class MainWindow : Window, IBetterJoyDesktopWindow
             ChkPro2Mirror.IsChecked = !cfg.TryGetValue("Pro2AudioMirror", out var pm) || !string.Equals(pm, "false", StringComparison.OrdinalIgnoreCase);
             ChkPro2Mic.IsChecked = IsTrue("EnablePro2UsbMic");
             ChkAutoMic.IsChecked = IsTrue("AutoSwitchPro2UsbMic");
-            _configuredGyroTarget = cfg.TryGetValue("GyroTarget", out var gt) && !string.IsNullOrWhiteSpace(gt) ? gt : "all";
+            ChkOpticalMouse.IsChecked = !cfg.TryGetValue("EnableJoycon2OpticalMouse", out var om2) || !string.Equals(om2, "false", StringComparison.OrdinalIgnoreCase);
+            _configuredGyroTarget = cfg.TryGetValue("GyroTarget", out var gt) && !string.IsNullOrWhiteSpace(gt) ? gt : "p1";
             _lastGyroTargetSig = string.Empty;
 
             var langCode = cfg.TryGetValue("Language", out var lc) && !string.IsNullOrWhiteSpace(lc) ? lc : "auto";
@@ -765,6 +822,7 @@ public sealed partial class MainWindow : Window, IBetterJoyDesktopWindow
             CmbGyroMode.Items.Add(new ComboBoxItem { Content = L.T("gyro_joy_right"), Tag = "joy_right" });
             SelectComboByTag(CmbGyroMode, selGyro);
             GyroTargetLabel.Text = L.T("set_gyro_target");
+            ChkOpticalMouse.Content = L.T("set_optical_mouse");
             LogsTitleText.Text = L.T("tab_logs");
             CopyLogsButton.Content = L.T("btn_copy_logs");
 
@@ -834,6 +892,54 @@ public sealed partial class MainWindow : Window, IBetterJoyDesktopWindow
         catch (Exception ex)
         {
             AppendLog($"Failed to set controller mode: {ex.Message}");
+        }
+
+        _lastCardsSignature = string.Empty;
+        await RefreshStatusAsync();
+    }
+
+    private async Task SetControllerGyroModeAsync(string path, string modeTag)
+    {
+        try
+        {
+            if (_usingDaemon)
+            {
+                var resp = await _ipcClient.CallAsync(new IpcRequest("controller.gyro", path, modeTag));
+                if (!resp.Ok) throw new InvalidOperationException(resp.Error);
+            }
+            else
+            {
+                _inProcessEngine?.SetControllerGyroMode(path, modeTag);
+            }
+            AppendLog($"Controller gyro mode updated: {modeTag}");
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"Failed to set controller gyro mode: {ex.Message}");
+        }
+
+        _lastCardsSignature = string.Empty;
+        await RefreshStatusAsync();
+    }
+
+    private async Task SetControllerOpticalMouseAsync(string path, string stateTag)
+    {
+        try
+        {
+            if (_usingDaemon)
+            {
+                var resp = await _ipcClient.CallAsync(new IpcRequest("controller.optical_mouse", path, stateTag));
+                if (!resp.Ok) throw new InvalidOperationException(resp.Error);
+            }
+            else
+            {
+                _inProcessEngine?.SetControllerOpticalMouse(path, stateTag);
+            }
+            AppendLog($"Controller optical mouse updated: {stateTag}");
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"Failed to set optical mouse mode: {ex.Message}");
         }
 
         _lastCardsSignature = string.Empty;
