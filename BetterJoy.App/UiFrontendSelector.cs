@@ -7,12 +7,14 @@ namespace BetterJoy.App;
 public enum UiFrontend
 {
     Adwaita,
+    KdeBreeze,
     Avalonia
 }
 
 /// <summary>
-/// Chooses between the native GNOME GTK4/Libadwaita frontend and the Avalonia
-/// cross-platform fallback at runtime inside a single unified Linux binary.
+/// Chooses between the native GNOME GTK4/Libadwaita frontend, the KDE Plasma
+/// Breeze/Kirigami frontend, and the Avalonia cross-platform fallback at runtime
+/// inside a single unified Linux binary.
 /// </summary>
 public static class UiFrontendSelector
 {
@@ -59,13 +61,20 @@ public static class UiFrontendSelector
             return parsedEnv.Value;
         }
 
-        if (HasGraphicalSession() &&
-            IsGnomeDesktop(
-                Environment.GetEnvironmentVariable("XDG_CURRENT_DESKTOP"),
-                Environment.GetEnvironmentVariable("DESKTOP_SESSION")) &&
-            AreLibadwaitaLibsAvailable())
+        if (HasGraphicalSession())
         {
-            return UiFrontend.Adwaita;
+            var xdg = Environment.GetEnvironmentVariable("XDG_CURRENT_DESKTOP");
+            var session = Environment.GetEnvironmentVariable("DESKTOP_SESSION");
+
+            if (IsGnomeDesktop(xdg, session) && AreLibadwaitaLibsAvailable())
+            {
+                return UiFrontend.Adwaita;
+            }
+
+            if (IsKdeDesktop(xdg, session))
+            {
+                return UiFrontend.KdeBreeze;
+            }
         }
 
         return UiFrontend.Avalonia;
@@ -81,6 +90,7 @@ public static class UiFrontendSelector
         return value.Trim().ToLowerInvariant() switch
         {
             "adwaita" or "gtk" or "gtk4" or "libadwaita" or "gnome" => UiFrontend.Adwaita,
+            "kde" or "plasma" or "breeze" or "kirigami" => UiFrontend.KdeBreeze,
             "avalonia" or "fallback" or "fluent" => UiFrontend.Avalonia,
             _ => null
         };
@@ -89,6 +99,11 @@ public static class UiFrontendSelector
     public static bool IsGnomeDesktop(string? xdgCurrentDesktop, string? desktopSession)
     {
         return ContainsGnomeToken(xdgCurrentDesktop) || ContainsGnomeToken(desktopSession);
+    }
+
+    public static bool IsKdeDesktop(string? xdgCurrentDesktop, string? desktopSession)
+    {
+        return ContainsKdeToken(xdgCurrentDesktop) || ContainsKdeToken(desktopSession);
     }
 
     private static bool ContainsGnomeToken(string? raw)
@@ -103,6 +118,28 @@ public static class UiFrontendSelector
         {
             if (token.Contains("gnome", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(token, "ubuntu", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ContainsKdeToken(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return false;
+        }
+
+        var tokens = raw.Split([':', ';', ',', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        foreach (var token in tokens)
+        {
+            if (string.Equals(token, "kde", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(token, "plasma", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(token, "plasmawayland", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(token, "plasmax11", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }

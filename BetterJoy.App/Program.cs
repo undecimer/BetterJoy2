@@ -6,6 +6,8 @@ namespace BetterJoy.App;
 
 internal static class Program
 {
+    internal static UiFrontend SelectedAvaloniaFrontend { get; private set; } = UiFrontend.Avalonia;
+
     [STAThread]
     public static void Main(string[] args)
     {
@@ -16,6 +18,11 @@ internal static class Program
             {
                 return;
             }
+            SelectedAvaloniaFrontend = UiFrontend.Avalonia;
+        }
+        else
+        {
+            SelectedAvaloniaFrontend = frontend;
         }
 
         BuildAvaloniaApp().StartWithClassicDesktopLifetime(remainingArgs);

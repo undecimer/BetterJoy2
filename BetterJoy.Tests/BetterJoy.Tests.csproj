@@ -20,5 +20,7 @@
 
     <ItemGroup>
         <Compile Include="..\BetterJoy.App\UiFrontendSelector.cs" Link="UiFrontendSelector.cs" />
+        <Compile Include="..\BetterJoy.App\Kde\KdeThemePalette.cs" Link="KdeThemePalette.cs" />
+        <Compile Include="..\BetterJoy\WindowsUiSelector.cs" Link="WindowsUiSelector.cs" />
     </ItemGroup>
 </Project>

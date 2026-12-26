@@ -11,6 +11,10 @@ public sealed class UiFrontendSelectorTests
     [InlineData("GTK4", UiFrontend.Adwaita)]
     [InlineData("libadwaita", UiFrontend.Adwaita)]
     [InlineData("gnome", UiFrontend.Adwaita)]
+    [InlineData("kde", UiFrontend.KdeBreeze)]
+    [InlineData("plasma", UiFrontend.KdeBreeze)]
+    [InlineData("breeze", UiFrontend.KdeBreeze)]
+    [InlineData("kirigami", UiFrontend.KdeBreeze)]
     [InlineData("avalonia", UiFrontend.Avalonia)]
     [InlineData("fallback", UiFrontend.Avalonia)]
     [InlineData("fluent", UiFrontend.Avalonia)]
@@ -39,6 +43,19 @@ public sealed class UiFrontendSelectorTests
         Assert.Equal(expected, UiFrontendSelector.IsGnomeDesktop(xdgCurrentDesktop, desktopSession));
     }
 
+    [Theory]
+    [InlineData("KDE", "plasma", true)]
+    [InlineData("KDE", null, true)]
+    [InlineData(null, "plasmawayland", true)]
+    [InlineData(null, "plasmax11", true)]
+    [InlineData("GNOME", "gnome", false)]
+    [InlineData("Hyprland", null, false)]
+    [InlineData(null, null, false)]
+    public void IsKdeDesktop_DetectsKdeAccurately(string? xdgCurrentDesktop, string? desktopSession, bool expected)
+    {
+        Assert.Equal(expected, UiFrontendSelector.IsKdeDesktop(xdgCurrentDesktop, desktopSession));
+    }
+
     [Fact]
     public void Select_HonorsEqualsUiOverrideAndStripsArg()
     {
@@ -53,5 +70,13 @@ public sealed class UiFrontendSelectorTests
         var result = UiFrontendSelector.Select(["--ui", "adwaita", "--baz"], out var remaining);
         Assert.Equal(UiFrontend.Adwaita, result);
         Assert.Equal(["--baz"], remaining);
+    }
+
+    [Fact]
+    public void Select_HonorsKdeOverride()
+    {
+        var result = UiFrontendSelector.Select(["--ui=breeze"], out var remaining);
+        Assert.Equal(UiFrontend.KdeBreeze, result);
+        Assert.Empty(remaining);
     }
 }

@@ -2,8 +2,18 @@
   <img src="title.png">
 </p>
 
-# BetterJoy2 v9.0.0 Beta 4
-#### What's new in BetterJoy2 (v9.0.0 Beta 4)
+# BetterJoy2 v9.0.0 RC1
+#### What's new in BetterJoy2 (v9.0.0 RC1)
+- **Native Multi-Desktop UIs (Single Binary per Platform):**
+  | Platform / Desktop | Default Native Frontend | Panel / Quick Settings Integration | Override |
+  | --- | --- | --- | --- |
+  | **Linux — GNOME** | GTK4 + Libadwaita (`GirCore.Adw-1`) | GNOME Shell 45–51 Quick Settings extension (`betterjoy@undecimer.github.io`) | `--ui=adwaita` |
+  | **Linux — KDE Plasma** | Kirigami/Breeze UI (reads `~/.config/kdeglobals`) | Plasma 6 system tray / Quick Settings applet (`org.betterjoy.plasma`) | `--ui=kde` |
+  | **Linux — Other / Fallback** | Avalonia Fluent | Freedesktop StatusNotifierItem (`betterjoy-symbolic`) | `--ui=avalonia` |
+  | **Windows 10/11** | WinUI 3 Fluent + Mica/Acrylic (`WPF-UI 4.2`) | System tray + Driver Readiness InfoBar + live settings | `--ui=winui` / `--ui=winforms` |
+
+  You can also set the `BETTERJOY_UI` environment variable to force any frontend.
+- **Linux DualSense/DS4 UHID Race Fix:** Emits an immediate 64-byte `0x01` report on `UHID_START`/`UHID_OPEN`, increments `rgucPacketSequence`, reports USB connected state (`0x08`), and parses SDL `enhanced_rumble` output reports (`0x02`) so Steam picks up Switch 2 Pro Controller DualSense mode cleanly over BLE.
 - **Selectable Virtual Controller Output Modes (Windows & Linux):**
   - Default remains **Xbox 360** (`xbox360`), with both a **global switcher** and **per-controller overrides** (with synchronized **Joy-Con pair** mode & stereo Left/Right HD Rumble split):
     - **Xbox 360**, **Switch Pro (Native)**, **DualSense (PS5)**, **DualShock 4 (PS4)** (now with 6-axis Gyro/Accel), and **None (DSU Only)**
@@ -87,11 +97,11 @@ BetterJoy2 now includes a **native Linux backend** (`BetterJoy.Linux` daemon + C
 ### Linux Quick Install
 
 **Option A — Prebuilt release (no .NET SDK required):**
-Download `BetterJoy2-v9.0.0-beta.4-linux-x64.tar.gz` from the [Releases tab](https://github.com/undecimer/BetterJoy2/releases/), then:
+Download `BetterJoy2-v9.0.0-rc.1-linux-x64.tar.gz` from the [Releases tab](https://github.com/undecimer/BetterJoy2/releases/), then:
 
 ```bash
-tar -xzf BetterJoy2-v9.0.0-beta.4-linux-x64.tar.gz
-cd BetterJoy2-v9.0.0-beta.4-linux-x64
+tar -xzf BetterJoy2-v9.0.0-rc.1-linux-x64.tar.gz
+cd BetterJoy2-v9.0.0-rc.1-linux-x64
 ./install.sh
 ```
 
@@ -102,7 +112,7 @@ Requirements: `.NET 10 SDK`, `hidapi`, `libusb`, `pipewire-pulse`/`libpulse`, `b
 ./linux/install.sh
 ```
 
-Both options install `betterjoy` (CLI/daemon) and `betterjoy-gui` (Avalonia GUI) to `~/.local/lib/betterjoy`, link launchers into `~/.local/bin`, install the GNOME desktop entry + icon + `systemd --user` service, and install `/etc/udev/rules.d/70-betterjoy.rules` + `/etc/udev/rules.d/99-betterjoy-uinput.rules` (enabling rootless `/dev/uinput` and Nintendo `057e` access).
+Both options install `betterjoy` (CLI/daemon) and `betterjoy-gui` (GNOME GTK4/Libadwaita, KDE Breeze/Kirigami, Avalonia fallback) to `~/.local/lib/betterjoy`, link launchers into `~/.local/bin`, install the desktop entry, icons, `systemd --user` service, GNOME Shell Quick Settings extension (`betterjoy@undecimer.github.io`), KDE Plasma 6 applet (`org.betterjoy.plasma`), and udev rules (`/etc/udev/rules.d/70-betterjoy.rules` + `/etc/udev/rules.d/99-betterjoy-uinput.rules`).
 
 ### Linux Usage
 ```bash

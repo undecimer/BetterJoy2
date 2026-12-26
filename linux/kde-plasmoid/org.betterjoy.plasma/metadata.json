@@ -1,0 +1,22 @@
+{
+  "KPackageStructure": "Plasma/Applet",
+  "KPlugin": {
+    "Authors": [
+      {
+        "Name": "BetterJoy2 Contributors"
+      }
+    ],
+    "Category": "System Information",
+    "Description": "Quick Settings and live status applet for BetterJoy2 (Nintendo Switch 1 & 2 controllers)",
+    "EnabledByDefault": true,
+    "Icon": "betterjoy-symbolic",
+    "Id": "org.betterjoy.plasma",
+    "License": "MIT",
+    "Name": "BetterJoy2",
+    "Version": "9.0.0-rc.1",
+    "Website": "https://github.com/undecimer/BetterJoy2"
+  },
+  "X-Plasma-API-Minimum-Version": "6.0",
+  "X-Plasma-NotificationArea": "true",
+  "X-Plasma-NotificationAreaCategory": "Hardware"
+}

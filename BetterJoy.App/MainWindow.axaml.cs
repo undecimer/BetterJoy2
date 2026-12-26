@@ -24,7 +24,7 @@ using BetterJoy.Linux.UInput;
 
 namespace BetterJoy.App;
 
-public sealed partial class MainWindow : Window
+public sealed partial class MainWindow : Window, IBetterJoyDesktopWindow
 {
     private readonly LinuxDaemonIpcClient _ipcClient = new();
     private readonly DispatcherTimer _refreshTimer;

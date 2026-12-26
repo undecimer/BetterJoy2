@@ -752,7 +752,7 @@ internal sealed class AdwaitaMainWindow
         var about = Adw.AboutDialog.New();
         about.SetApplicationName("BetterJoy2");
         about.SetApplicationIcon("betterjoy");
-        about.SetVersion(_session.LastStatus?.Version ?? "v9.0.0-beta.4");
+        about.SetVersion(_session.LastStatus?.Version ?? "v9.0.0-rc.1");
         about.SetDeveloperName("BetterJoy2 Contributors");
         about.SetComments("Nintendo Switch 1 & Switch 2 controller bridge for Linux and Windows.\nSupports Xbox 360, Switch Pro (Native), DualSense, DualShock 4, DSU motion, and Pro 2 audio.");
         about.SetWebsite("https://github.com/undecimer/BetterJoy2");

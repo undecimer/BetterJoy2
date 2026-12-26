@@ -1,0 +1,16 @@
+{
+  "uuid": "betterjoy@undecimer.github.io",
+  "name": "BetterJoy2 Quick Settings",
+  "description": "Quick Settings toggle and live controller status for BetterJoy2 over its local Unix domain socket IPC (output modes, battery, locate, join/split Joy-Cons, Switch 2 BLE pairing).",
+  "shell-version": [
+    "45",
+    "46",
+    "47",
+    "48",
+    "49",
+    "50",
+    "51"
+  ],
+  "url": "https://github.com/undecimer/BetterJoy2",
+  "version": 1
+}

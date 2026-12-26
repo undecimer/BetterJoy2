@@ -23,7 +23,7 @@ done
 echo "==> Publishing BetterJoy2 Linux CLI & daemon..."
 dotnet publish "$REPO_ROOT/BetterJoy.Linux/BetterJoy.Linux.csproj" -c Release -o "$INSTALL_DIR" --no-self-contained
 
-echo "==> Publishing BetterJoy2 Avalonia GUI..."
+echo "==> Publishing BetterJoy2 GUI (GTK4/Libadwaita, KDE Breeze, Avalonia fallback)..."
 dotnet publish "$REPO_ROOT/BetterJoy.App/BetterJoy.App.csproj" -c Release -o "$INSTALL_DIR" --no-self-contained
 
 mkdir -p "$BIN_DIR" "$APPS_DIR" "$ICON_PNG_DIR" "$ICON_SVG_APPS_DIR" "$ICON_SVG_STATUS_DIR" "$SYSTEMD_DIR"
@@ -56,6 +56,39 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
 fi
 if command -v systemctl >/dev/null 2>&1; then
   systemctl --user daemon-reload >/dev/null 2>&1 || true
+fi
+
+GNOME_EXT_UUID="betterjoy@undecimer.github.io"
+GNOME_EXT_SRC="$SCRIPT_DIR/gnome-extension/$GNOME_EXT_UUID"
+if [[ -d "$GNOME_EXT_SRC" ]]; then
+  GNOME_EXT_DST="$HOME/.local/share/gnome-shell/extensions/$GNOME_EXT_UUID"
+  echo "==> Installing GNOME Shell Quick Settings extension ($GNOME_EXT_UUID)..."
+  mkdir -p "$(dirname "$GNOME_EXT_DST")"
+  rm -rf "$GNOME_EXT_DST"
+  cp -a "$GNOME_EXT_SRC" "$GNOME_EXT_DST"
+  if command -v gsettings >/dev/null 2>&1 && gsettings writable org.gnome.shell enabled-extensions >/dev/null 2>&1; then
+    python3 -c '
+import ast, subprocess
+uuid = "betterjoy@undecimer.github.io"
+raw = subprocess.check_output(["gsettings", "get", "org.gnome.shell", "enabled-extensions"], text=True).strip()
+if raw.startswith("@as "):
+    items = []
+else:
+    items = list(ast.literal_eval(raw))
+if uuid not in items:
+    items.append(uuid)
+    subprocess.check_call(["gsettings", "set", "org.gnome.shell", "enabled-extensions", str(items)])
+' >/dev/null 2>&1 || true
+  fi
+fi
+
+PLASMOID_SRC="$SCRIPT_DIR/kde-plasmoid/org.betterjoy.plasma"
+if [[ -d "$PLASMOID_SRC" ]]; then
+  PLASMOID_DST="$HOME/.local/share/plasma/plasmoids/org.betterjoy.plasma"
+  echo "==> Installing KDE Plasma 6 applet (org.betterjoy.plasma)..."
+  mkdir -p "$(dirname "$PLASMOID_DST")"
+  rm -rf "$PLASMOID_DST"
+  cp -a "$PLASMOID_SRC" "$PLASMOID_DST"
 fi
 
 if [[ "$INSTALL_UDEV" -eq 1 ]]; then

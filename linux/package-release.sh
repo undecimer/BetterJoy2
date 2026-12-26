@@ -4,7 +4,7 @@ set -euo pipefail
 # Build a standalone self-contained linux-x64 release tarball for BetterJoy2.
 # Both CLI/daemon (betterjoy) and Avalonia GUI (betterjoy-gui) share one .NET 10
 # runtime inside lib/, so no .NET SDK or runtime needs to be installed by users.
-VERSION="${1:-v9.0.0-beta.4}"
+VERSION="${1:-v9.0.0-rc.1}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 OUT_ROOT="$REPO_ROOT/dist-linux"
@@ -25,7 +25,7 @@ dotnet publish "$REPO_ROOT/BetterJoy.Linux/BetterJoy.Linux.csproj" \
   -p:DebugType=None -p:DebugSymbols=false \
   -o "$LIB_DIR"
 
-echo "==> Publishing BetterJoy2 Avalonia GUI (linux-x64 self-contained)..."
+echo "==> Publishing BetterJoy2 GUI (GTK4/Libadwaita, KDE Breeze, Avalonia fallback) (linux-x64 self-contained)..."
 dotnet publish "$REPO_ROOT/BetterJoy.App/BetterJoy.App.csproj" \
   -c Release -r linux-x64 --self-contained true \
   -p:DebugType=None -p:DebugSymbols=false \
@@ -55,6 +55,14 @@ cp "$SCRIPT_DIR/betterjoy.desktop" "$BUNDLE_DIR/betterjoy.desktop"
 cp "$SCRIPT_DIR/icons/betterjoy.svg" "$BUNDLE_DIR/icons/betterjoy.svg"
 cp "$SCRIPT_DIR/icons/betterjoy.png" "$BUNDLE_DIR/icons/betterjoy.png"
 cp "$SCRIPT_DIR/icons/betterjoy-symbolic.svg" "$BUNDLE_DIR/icons/betterjoy-symbolic.svg"
+if [[ -d "$SCRIPT_DIR/gnome-extension/betterjoy@undecimer.github.io" ]]; then
+  mkdir -p "$BUNDLE_DIR/gnome-extension"
+  cp -a "$SCRIPT_DIR/gnome-extension/betterjoy@undecimer.github.io" "$BUNDLE_DIR/gnome-extension/"
+fi
+if [[ -d "$SCRIPT_DIR/kde-plasmoid/org.betterjoy.plasma" ]]; then
+  mkdir -p "$BUNDLE_DIR/kde-plasmoid"
+  cp -a "$SCRIPT_DIR/kde-plasmoid/org.betterjoy.plasma" "$BUNDLE_DIR/kde-plasmoid/"
+fi
 cp "$REPO_ROOT/LICENSE" "$BUNDLE_DIR/LICENSE"
 cp "$REPO_ROOT/NOTICE" "$BUNDLE_DIR/NOTICE"
 cp "$REPO_ROOT/README.md" "$BUNDLE_DIR/README.md"
@@ -104,6 +112,34 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
 fi
 if command -v systemctl >/dev/null 2>&1; then
   systemctl --user daemon-reload >/dev/null 2>&1 || true
+fi
+
+GNOME_EXT_UUID="betterjoy@undecimer.github.io"
+if [[ -d "$SCRIPT_DIR/gnome-extension/$GNOME_EXT_UUID" ]]; then
+  GNOME_EXT_DST="$HOME/.local/share/gnome-shell/extensions/$GNOME_EXT_UUID"
+  echo "==> Installing GNOME Shell Quick Settings extension ($GNOME_EXT_UUID)..."
+  mkdir -p "$(dirname "$GNOME_EXT_DST")"
+  rm -rf "$GNOME_EXT_DST"
+  cp -a "$SCRIPT_DIR/gnome-extension/$GNOME_EXT_UUID" "$GNOME_EXT_DST"
+  if command -v gsettings >/dev/null 2>&1 && gsettings writable org.gnome.shell enabled-extensions >/dev/null 2>&1; then
+    python3 -c '
+import ast, subprocess
+uuid = "betterjoy@undecimer.github.io"
+raw = subprocess.check_output(["gsettings", "get", "org.gnome.shell", "enabled-extensions"], text=True).strip()
+items = [] if raw.startswith("@as ") else list(ast.literal_eval(raw))
+if uuid not in items:
+    items.append(uuid)
+    subprocess.check_call(["gsettings", "set", "org.gnome.shell", "enabled-extensions", str(items)])
+' >/dev/null 2>&1 || true
+  fi
+fi
+
+if [[ -d "$SCRIPT_DIR/kde-plasmoid/org.betterjoy.plasma" ]]; then
+  PLASMOID_DST="$HOME/.local/share/plasma/plasmoids/org.betterjoy.plasma"
+  echo "==> Installing KDE Plasma 6 applet (org.betterjoy.plasma)..."
+  mkdir -p "$(dirname "$PLASMOID_DST")"
+  rm -rf "$PLASMOID_DST"
+  cp -a "$SCRIPT_DIR/kde-plasmoid/org.betterjoy.plasma" "$PLASMOID_DST"
 fi
 
 if [[ "$INSTALL_UDEV" -eq 1 ]]; then

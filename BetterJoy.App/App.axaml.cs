@@ -9,7 +9,8 @@ namespace BetterJoy.App;
 
 public sealed class App : Application
 {
-    private MainWindow? _mainWindow;
+    private Window? _mainWindow;
+    private IBetterJoyDesktopWindow? _desktopWindow;
     private TrayIcon? _trayIcon;
 
     public override void Initialize()
@@ -21,14 +22,25 @@ public sealed class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            _mainWindow = new MainWindow();
+            if (Program.SelectedAvaloniaFrontend == UiFrontend.KdeBreeze)
+            {
+                var kdeWindow = new Kde.KdeMainWindow();
+                _mainWindow = kdeWindow;
+                _desktopWindow = kdeWindow;
+            }
+            else
+            {
+                var avaloniaWindow = new MainWindow();
+                _mainWindow = avaloniaWindow;
+                _desktopWindow = avaloniaWindow;
+            }
             desktop.MainWindow = _mainWindow;
             desktop.ShutdownMode = ShutdownMode.OnMainWindowClose;
             _mainWindow.Closing += (_, _) => DisposeTrayIcon();
             desktop.ShutdownRequested += (_, _) =>
             {
                 DisposeTrayIcon();
-                _mainWindow.ShutdownEngineSync();
+                _desktopWindow?.ShutdownEngineSync();
             };
 
             try
@@ -37,7 +49,7 @@ public sealed class App : Application
                 var showItem = new NativeMenuItem("Show BetterJoy2");
                 showItem.Click += (_, _) => ShowMainWindow();
                 var pairItem = new NativeMenuItem("Pair Switch 2 (BLE)");
-                pairItem.Click += (_, _) => { ShowMainWindow(); _ = _mainWindow.TriggerPairAsync(); };
+                pairItem.Click += (_, _) => { ShowMainWindow(); if (_desktopWindow != null) _ = _desktopWindow.TriggerPairAsync(); };
                 var quitItem = new NativeMenuItem("Quit");
                 quitItem.Click += (_, _) =>
                 {

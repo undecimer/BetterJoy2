@@ -5,8 +5,8 @@
         <RootNamespace>BetterJoy.Linux</RootNamespace>
         <AssemblyName>betterjoy</AssemblyName>
         <AssemblyVersion>9.0.0.0</AssemblyVersion>
-        <FileVersion>9.0.0.4</FileVersion>
-        <Version>9.0.0-beta.4</Version>
+        <FileVersion>9.0.0.5</FileVersion>
+        <Version>9.0.0-rc.1</Version>
         <Copyright>Copyright © 2024-2026</Copyright>
         <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
         <Nullable>enable</Nullable>

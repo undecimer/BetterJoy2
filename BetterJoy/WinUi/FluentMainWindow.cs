@@ -1,0 +1,966 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Configuration;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using BetterJoy.Config;
+using BetterJoy.Controller;
+using BetterJoy.Controller.Mapping;
+using BetterJoy.Forms;
+using BetterJoy.Hardware.SubCommand;
+using BetterJoy.Logging;
+using BetterJoy.Platform;
+using BetterJoy.Properties;
+using Microsoft.Win32;
+using Wpf.Ui.Appearance;
+using Wpf.Ui.Controls;
+using WpfButton = System.Windows.Controls.Button;
+using WpfTextBlock = System.Windows.Controls.TextBlock;
+using WpfTextBox = System.Windows.Controls.TextBox;
+using WinForms = System.Windows.Forms;
+
+namespace BetterJoy.WinUi;
+
+/// <summary>
+/// Native Windows 10/11 WinUI 3 Fluent + Mica main window built with WPF-UI 4.2
+/// in pure C# (no project XAML files) so Linux cross-compilation stays green.
+/// </summary>
+internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
+{
+    private static readonly (string Label, string Tag)[] GlobalOutputModes =
+    [
+        ("Xbox 360 (Default)", "xbox360"),
+        ("Switch Pro (Native / VIIPER)", "switchpro"),
+        ("DualSense (PS5 / VIIPER)", "dualsense"),
+        ("DualShock 4 (Gyro + Rumble)", "ds4"),
+        ("None (DSU Only)", "none")
+    ];
+
+    private static readonly (string Label, ControllerOutputMode? Mode)[] PerControllerModes =
+    [
+        ("Default (Global)", null),
+        ("Xbox 360 (XInput)", ControllerOutputMode.Xbox360),
+        ("Switch Pro (Native / VIIPER)", ControllerOutputMode.SwitchPro),
+        ("DualSense (PS5 / VIIPER)", ControllerOutputMode.DualSense),
+        ("DualShock 4 (Gyro + Rumble)", ControllerOutputMode.DualShock4),
+        ("None (DSU Only)", ControllerOutputMode.None)
+    ];
+
+    private readonly Logger? _logger;
+    private readonly ControllerCalibrationRunner _calibration;
+    private readonly MainFormConfig _formConfig;
+    private readonly Dictionary<int, IControllerDevice> _controllers = [];
+    private readonly Dictionary<int, BatteryLevel> _batteryLevels = [];
+    private readonly Dictionary<string, BitmapImage?> _iconCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly StringBuilder _logBuffer = new();
+    private readonly WinForms.NotifyIcon _notifyIcon;
+
+    // Header & chrome
+    private readonly ComboBox _globalOutputCombo;
+    private readonly InfoBar _driverInfoBar;
+    private readonly List<(string Id, WpfButton Button)> _tabButtons = [];
+
+    // Pages
+    private readonly FrameworkElement _controllersPage;
+    private readonly FrameworkElement _settingsPage;
+    private readonly FrameworkElement _toolsPage;
+    private readonly FrameworkElement _logsPage;
+
+    // Dynamic widgets
+    private readonly WpfTextBlock _controllerCountText;
+    private readonly Card _emptyStateCard;
+    private readonly StackPanel _controllersStack;
+    private readonly WpfTextBox _logTextBox;
+    private readonly ScrollViewer _logScroller;
+
+    private bool _started;
+    private bool _loadingConfig;
+    private bool _closing;
+    private bool _allowClose;
+
+    bool IControllerUiHost.AllowCalibration => _formConfig.AllowCalibration;
+
+    public FluentMainWindow(Logger? logger)
+    {
+        _logger = logger;
+        _formConfig = new MainFormConfig(_logger);
+        _formConfig.Update();
+
+        _calibration = new ControllerCalibrationRunner(
+            _logger,
+            msg => AppendLog(msg),
+            () => { });
+
+        Title = "BetterJoy2";
+        Width = 980;
+        Height = 680;
+        MinWidth = 760;
+        MinHeight = 520;
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        ExtendsContentIntoTitleBar = true;
+        WindowCornerPreference = WindowCornerPreference.Round;
+
+        try
+        {
+            WindowBackdropType = Environment.OSVersion.Version.Build >= 22000
+                ? WindowBackdropType.Mica
+                : WindowBackdropType.Acrylic;
+        }
+        catch
+        {
+            // Fallback to solid theme surface when DWM backdrop is unavailable.
+        }
+
+        _notifyIcon = CreateTrayIcon();
+
+        var rootGrid = new Grid();
+        rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // TitleBar
+        rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Nav + Global Output
+        rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Driver InfoBar
+        rootGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // Content
+
+        var titleBar = new TitleBar
+        {
+            Title = $"BetterJoy2  {Program.ProgramVersion}",
+            ShowMaximize = true,
+            ShowMinimize = true,
+            ShowClose = true
+        };
+        Grid.SetRow(titleBar, 0);
+        rootGrid.Children.Add(titleBar);
+
+        // Navigation + Global Output bar
+        var navBar = new Grid { Margin = new Thickness(20, 4, 20, 10) };
+        navBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        navBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var tabs = new StackPanel { Orientation = Orientation.Horizontal };
+        tabs.Children.Add(CreateTabButton("controllers", "Controllers"));
+        tabs.Children.Add(CreateTabButton("settings", "Settings"));
+        tabs.Children.Add(CreateTabButton("tools", "Drivers & Tools"));
+        tabs.Children.Add(CreateTabButton("logs", "Logs"));
+        navBar.Children.Add(tabs);
+
+        var outputRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        outputRow.Children.Add(new WpfTextBlock
+        {
+            Text = "Output:",
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 0),
+            Opacity = 0.78
+        });
+        _globalOutputCombo = new ComboBox { Width = 210, VerticalAlignment = VerticalAlignment.Center };
+        foreach (var (label, tag) in GlobalOutputModes)
+        {
+            _globalOutputCombo.Items.Add(new ComboBoxItem { Content = label, Tag = tag });
+        }
+        _globalOutputCombo.SelectionChanged += async (_, _) => await OnGlobalOutputChangedAsync();
+        outputRow.Children.Add(_globalOutputCombo);
+        Grid.SetColumn(outputRow, 1);
+        navBar.Children.Add(outputRow);
+        Grid.SetRow(navBar, 1);
+        rootGrid.Children.Add(navBar);
+
+        // Driver Readiness InfoBar
+        _driverInfoBar = new InfoBar
+        {
+            Margin = new Thickness(20, 0, 20, 10),
+            IsOpen = false,
+            IsClosable = true,
+            Severity = InfoBarSeverity.Warning,
+            Title = "Driver Setup Required"
+        };
+        Grid.SetRow(_driverInfoBar, 2);
+        rootGrid.Children.Add(_driverInfoBar);
+
+        // Pages host
+        var host = new Grid { Margin = new Thickness(20, 0, 20, 18) };
+        Grid.SetRow(host, 3);
+        _controllersPage = BuildControllersPage(out _controllerCountText, out _emptyStateCard, out _controllersStack);
+        _settingsPage = BuildSettingsPage();
+        _toolsPage = BuildToolsPage();
+        _logsPage = BuildLogsPage(out _logTextBox, out _logScroller);
+
+        host.Children.Add(_controllersPage);
+        host.Children.Add(_settingsPage);
+        host.Children.Add(_toolsPage);
+        host.Children.Add(_logsPage);
+        rootGrid.Children.Add(host);
+
+        Content = rootGrid;
+        SelectTab("controllers");
+        SyncGlobalOutputCombo();
+
+        if (_logger != null)
+        {
+            _logger.OnMessageLogged += OnMessageLogged;
+        }
+
+        Loaded += OnLoaded;
+        ContentRendered += OnContentRendered;
+        StateChanged += OnWindowStateChanged;
+        Closing += OnWindowClosing;
+    }
+
+    private WinForms.NotifyIcon CreateTrayIcon()
+    {
+        var menu = new WinForms.ContextMenuStrip();
+        menu.Items.Add("Show BetterJoy2", null, (_, _) => ShowFromTray());
+        menu.Items.Add("Exit", null, (_, _) => Dispatcher.BeginInvoke(Close));
+
+        var icon = new WinForms.NotifyIcon
+        {
+            Icon = BetterJoy.Properties.Resources.betterjoy_icon,
+            Text = "BetterJoy2",
+            ContextMenuStrip = menu,
+            Visible = false
+        };
+        icon.MouseClick += (_, e) =>
+        {
+            if (e.Button == WinForms.MouseButtons.Left)
+            {
+                ShowFromTray();
+            }
+        };
+        return icon;
+    }
+
+    private WpfButton CreateTabButton(string id, string label)
+    {
+        var btn = new Wpf.Ui.Controls.Button
+        {
+            Content = label,
+            Margin = new Thickness(0, 0, 6, 0),
+            Padding = new Thickness(12, 6, 12, 6),
+            Appearance = ControlAppearance.Transparent
+        };
+        btn.Click += (_, _) => SelectTab(id);
+        _tabButtons.Add((id, btn));
+        return btn;
+    }
+
+    private void SelectTab(string id)
+    {
+        _controllersPage.Visibility = id == "controllers" ? Visibility.Visible : Visibility.Collapsed;
+        _settingsPage.Visibility = id == "settings" ? Visibility.Visible : Visibility.Collapsed;
+        _toolsPage.Visibility = id == "tools" ? Visibility.Visible : Visibility.Collapsed;
+        _logsPage.Visibility = id == "logs" ? Visibility.Visible : Visibility.Collapsed;
+
+        foreach (var (tabId, btn) in _tabButtons)
+        {
+            if (btn is Wpf.Ui.Controls.Button uiBtn)
+            {
+                uiBtn.Appearance = tabId == id ? ControlAppearance.Primary : ControlAppearance.Transparent;
+            }
+        }
+    }
+
+    private FrameworkElement BuildControllersPage(out WpfTextBlock countText, out Card emptyCard, out StackPanel stack)
+    {
+        var outer = new StackPanel();
+        var header = new Grid { Margin = new Thickness(2, 0, 2, 10) };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.Children.Add(new WpfTextBlock { Text = "Connected Controllers", FontSize = 15, FontWeight = FontWeights.SemiBold });
+        countText = new WpfTextBlock { Text = "0 connected", Opacity = 0.72, VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(countText, 1);
+        header.Children.Add(countText);
+        outer.Children.Add(header);
+
+        emptyCard = new Card
+        {
+            Padding = new Thickness(24),
+            Content = new StackPanel
+            {
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Children =
+                {
+                    new WpfTextBlock
+                    {
+                        Text = "No Switch Controllers Connected",
+                        FontSize = 16,
+                        FontWeight = FontWeights.SemiBold,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        Margin = new Thickness(0, 0, 0, 6)
+                    },
+                    new WpfTextBlock
+                    {
+                        Text = "Pair a Pro Controller 1/2, Joy-Con 1/2, or NSO GameCube over Bluetooth or USB-C.",
+                        Opacity = 0.75,
+                        HorizontalAlignment = HorizontalAlignment.Center
+                    }
+                }
+            }
+        };
+        outer.Children.Add(emptyCard);
+
+        stack = new StackPanel();
+        outer.Children.Add(stack);
+
+        return new ScrollViewer { Content = outer, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    }
+
+    private FrameworkElement BuildSettingsPage()
+    {
+        var stack = new StackPanel();
+
+        var startInTrayToggle = new ToggleSwitch { IsChecked = Settings.IntValue("StartInTray") == 1 };
+        startInTrayToggle.Click += (_, _) =>
+        {
+            Settings.SetValue("StartInTray", startInTrayToggle.IsChecked == true ? "1" : "0");
+            Settings.Save();
+        };
+        stack.Children.Add(MakeCardRow("Start in Tray", "Minimize BetterJoy2 to the notification area at launch", startInTrayToggle));
+
+        var startOnBootToggle = new ToggleSwitch { IsChecked = IsRunOnBootSet() };
+        startOnBootToggle.Click += (_, _) =>
+        {
+            try
+            {
+                SetRunOnBoot(startOnBootToggle.IsChecked == true);
+            }
+            catch (Exception ex)
+            {
+                _logger?.Log("Cannot set run on boot.", ex);
+                startOnBootToggle.IsChecked = !startOnBootToggle.IsChecked;
+            }
+        };
+        stack.Children.Add(MakeCardRow("Run on Windows Startup", "Automatically start BetterJoy2 when signing in", startOnBootToggle));
+
+        var allKeys = ConfigurationManager.AppSettings.AllKeys;
+        foreach (var key in allKeys)
+        {
+            if (string.IsNullOrWhiteSpace(key)) continue;
+            var rawVal = ConfigurationManager.AppSettings[key] ?? string.Empty;
+            FrameworkElement editor = BuildConfigEditor(key, rawVal);
+            stack.Children.Add(MakeCardRow(key, GetSettingHint(key), editor));
+        }
+
+        return new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    }
+
+    private FrameworkElement BuildConfigEditor(string key, string value)
+    {
+        if (key is "DebugType" or "GyroToJoyOrMouse" or "DoNotRejoinJoycons" or "SticksShape" or "OutputMode")
+        {
+            var combo = new ComboBox { Width = 190 };
+            var items = key switch
+            {
+                "DebugType" => Enum.GetValues<Joycon.DebugType>().Select(e => e.ToString().ToLowerInvariant()).ToList(),
+                "GyroToJoyOrMouse" => ["none", "joy_left", "joy_right", "mouse"],
+                "DoNotRejoinJoycons" => Enum.GetValues<Joycon.Orientation>().Select(e => e.ToString().ToLowerInvariant()).ToList(),
+                "SticksShape" => Enum.GetValues<Joycon.StickShape>().Select(e => e.ToString().ToLowerInvariant()).ToList(),
+                "OutputMode" => ["xbox360", "switchpro", "dualsense", "ds4", "none"],
+                _ => []
+            };
+            var sel = 0;
+            for (var i = 0; i < items.Count; i++)
+            {
+                combo.Items.Add(items[i]);
+                if (string.Equals(items[i], value, StringComparison.OrdinalIgnoreCase)) sel = i;
+            }
+            combo.SelectedIndex = sel;
+            combo.SelectionChanged += async (_, _) =>
+            {
+                if (_loadingConfig || combo.SelectedItem is not string chosen) return;
+                await SaveAppSettingAsync(key, chosen);
+                if (key == "OutputMode")
+                {
+                    SyncGlobalOutputCombo();
+                }
+            };
+            return combo;
+        }
+
+        if (value.Equals("true", StringComparison.OrdinalIgnoreCase) || value.Equals("false", StringComparison.OrdinalIgnoreCase))
+        {
+            var toggle = new ToggleSwitch { IsChecked = bool.Parse(value) };
+            toggle.Click += async (_, _) =>
+            {
+                if (_loadingConfig) return;
+                await SaveAppSettingAsync(key, toggle.IsChecked == true ? "true" : "false");
+            };
+            return toggle;
+        }
+
+        var tb = new Wpf.Ui.Controls.TextBox { Text = value, Width = 190 };
+        tb.LostFocus += async (_, _) =>
+        {
+            if (_loadingConfig) return;
+            await SaveAppSettingAsync(key, tb.Text);
+        };
+        return tb;
+    }
+
+    private FrameworkElement BuildToolsPage()
+    {
+        var stack = new StackPanel();
+
+        var reassignBtn = new Wpf.Ui.Controls.Button { Content = "Open Remapper" };
+        reassignBtn.Click += (_, _) =>
+        {
+            using var mapForm = new Reassign();
+            mapForm.ActionAssigned += (_, _) => Program.UpdateInputEvents();
+            mapForm.ShowDialog();
+        };
+        stack.Children.Add(MakeCardRow("Button / Action Remapping", "Configure global keyboard/mouse actions and button overrides", reassignBtn));
+
+        var thirdPartyBtn = new Wpf.Ui.Controls.Button { Content = "Manage Devices" };
+        thirdPartyBtn.Click += (_, _) =>
+        {
+            using var dlg = new _3rdPartyControllers();
+            dlg.ShowDialog();
+        };
+        stack.Children.Add(MakeCardRow("3rd-Party Controllers", "Register non-standard HID controllers with custom VID/PID", thirdPartyBtn));
+
+        var vigemBtn = new Wpf.Ui.Controls.Button { Content = "Install ViGEmBus" };
+        vigemBtn.Click += (_, _) => LaunchBundledInstaller(@"Drivers\ViGEmBus_1.22.0_x64_x86_arm64.exe");
+        stack.Children.Add(MakeCardRow("ViGEmBus Driver", "Required for Xbox 360 and DualShock 4 virtual controller output", vigemBtn));
+
+        var hidHideBtn = new Wpf.Ui.Controls.Button { Content = "Install HidHide" };
+        hidHideBtn.Click += (_, _) => LaunchBundledInstaller(@"Drivers\HidHide_1.5.230_x64.exe");
+        stack.Children.Add(MakeCardRow("HidHide Driver", "Hides physical Nintendo controllers to prevent double input", hidHideBtn));
+
+        var repoBtn = new Wpf.Ui.Controls.Button { Content = "Open GitHub" };
+        repoBtn.Click += (_, _) => OpenUrl("https://github.com/undecimer/BetterJoy2");
+        stack.Children.Add(MakeCardRow("BetterJoy2 Repository", "Documentation, updates, and issue tracker", repoBtn));
+
+        return new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    }
+
+    private FrameworkElement BuildLogsPage(out WpfTextBox logBox, out ScrollViewer scroller)
+    {
+        var grid = new Grid();
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+        var bar = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 0, 0, 8) };
+        var copyBtn = new Wpf.Ui.Controls.Button { Content = "Copy Logs", Margin = new Thickness(0, 0, 8, 0) };
+        copyBtn.Click += (_, _) => Clipboard.SetText(_logBuffer.ToString());
+        var clearBtn = new Wpf.Ui.Controls.Button { Content = "Clear" };
+        clearBtn.Click += (_, _) =>
+        {
+            _logBuffer.Clear();
+            _logTextBox.Text = string.Empty;
+        };
+        bar.Children.Add(copyBtn);
+        bar.Children.Add(clearBtn);
+        grid.Children.Add(bar);
+
+        logBox = new WpfTextBox
+        {
+            IsReadOnly = true,
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            FontFamily = new FontFamily("Cascadia Mono, Consolas, Courier New"),
+            FontSize = 12,
+            Padding = new Thickness(10),
+            BorderThickness = new Thickness(0),
+            Background = Brushes.Transparent
+        };
+        scroller = new ScrollViewer { Content = logBox, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var card = new Card { Content = scroller, Padding = new Thickness(4) };
+        Grid.SetRow(card, 1);
+        grid.Children.Add(card);
+        return grid;
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        SystemThemeWatcher.Watch(this);
+        SystemEvents.PowerModeChanged += OnPowerModeChanged;
+
+        if (Settings.IntValue("StartInTray") == 1)
+        {
+            HideToTray();
+        }
+    }
+
+    private void OnContentRendered(object? sender, EventArgs e)
+    {
+        if (_started) return;
+        _started = true;
+        Program.Start();
+        _ = CheckDriverReadinessAsync();
+    }
+
+    private async Task CheckDriverReadinessAsync()
+    {
+        var cfg = new ControllerConfig(_logger);
+        cfg.Update();
+        var mode = cfg.ResolveGlobalOutputMode();
+
+        if (mode is ControllerOutputMode.Xbox360 or ControllerOutputMode.DualShock4)
+        {
+            if (Program.EmClient == null)
+            {
+                ShowDriverBanner("ViGEmBus driver is not detected. Open Drivers & Tools to install ViGEmBus, then restart your PC.");
+                return;
+            }
+        }
+        else if (mode is ControllerOutputMode.SwitchPro or ControllerOutputMode.DualSense)
+        {
+            var viiperUp = await Task.Run(async () =>
+            {
+                try
+                {
+                    using var tcp = new TcpClient();
+                    using var cts = new CancellationTokenSource(500);
+                    await tcp.ConnectAsync("127.0.0.1", 3242, cts.Token).ConfigureAwait(false);
+                    return true;
+                }
+                catch
+                {
+                    return false;
+                }
+            });
+
+            if (!viiperUp)
+            {
+                ShowDriverBanner("Switch Pro / DualSense mode requires VIIPER running on 127.0.0.1:3242 (usbip-win2 + viiper service).");
+                return;
+            }
+        }
+
+        await Dispatcher.InvokeAsync(() => _driverInfoBar.IsOpen = false);
+    }
+
+    private void ShowDriverBanner(string message)
+    {
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            _driverInfoBar.Message = message;
+            _driverInfoBar.IsOpen = true;
+        });
+    }
+
+    private void RebuildControllerCards()
+    {
+        var list = _controllers.Values.OrderBy(c => c.PadId).ToList();
+        _controllerCountText.Text = list.Count == 1 ? "1 connected" : $"{list.Count} connected";
+        _emptyStateCard.Visibility = list.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        _controllersStack.Children.Clear();
+        foreach (var controller in list)
+        {
+            _controllersStack.Children.Add(BuildControllerCard(controller));
+        }
+    }
+
+    private FrameworkElement BuildControllerCard(IControllerDevice controller)
+    {
+        var headerGrid = new Grid();
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var bmp = LoadControllerIcon(controller);
+        if (bmp != null)
+        {
+            headerGrid.Children.Add(new System.Windows.Controls.Image
+            {
+                Source = bmp,
+                Width = 40,
+                Height = 40,
+                Margin = new Thickness(0, 0, 12, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+        }
+
+        var titleStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(titleStack, 1);
+        titleStack.Children.Add(new WpfTextBlock
+        {
+            Text = $"P{controller.PadId + 1} · {controller.Type}{(controller.IsJoined ? " (Joined)" : "")}",
+            FontSize = 14,
+            FontWeight = FontWeights.SemiBold
+        });
+        var bat = _batteryLevels.TryGetValue(controller.PadId, out var lvl) ? lvl.ToString() : "Unknown";
+        titleStack.Children.Add(new WpfTextBlock
+        {
+            Text = $"{bat}{(controller.Charging ? " (Charging)" : "")} · {controller.SerialOrMac}",
+            FontSize = 11.5,
+            Opacity = 0.72
+        });
+        headerGrid.Children.Add(titleStack);
+
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(actions, 2);
+        var locateBtn = new Wpf.Ui.Controls.Button { Content = "Locate", Margin = new Thickness(0, 0, 6, 0) };
+        locateBtn.Click += async (_, _) =>
+        {
+            controller.SetRumble(160f, 320f, 1f, 1f);
+            await Task.Delay(300);
+            controller.SetRumble(160f, 320f, 0f, 0f);
+        };
+        actions.Children.Add(locateBtn);
+
+        if (controller.IsJoycon)
+        {
+            var joinBtn = new Wpf.Ui.Controls.Button
+            {
+                Content = controller.IsJoined ? "Split" : "Join",
+                Margin = new Thickness(0, 0, 6, 0)
+            };
+            joinBtn.Click += (_, _) => Program.Mgr?.JoinOrSplitJoycon(controller);
+            actions.Children.Add(joinBtn);
+        }
+
+        if (_formConfig.AllowCalibration)
+        {
+            var calBtn = new Wpf.Ui.Controls.Button { Content = "Calibrate" };
+            calBtn.Click += (_, _) =>
+            {
+                SelectTab("logs");
+                _calibration.Start(controller);
+            };
+            actions.Children.Add(calBtn);
+        }
+        headerGrid.Children.Add(actions);
+
+        var modePanel = new Grid { Margin = new Thickness(4, 6, 4, 2) };
+        modePanel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        modePanel.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        modePanel.Children.Add(new WpfTextBlock
+        {
+            Text = controller.IsJoined ? "Pair Output Mode" : "Output Mode Override",
+            VerticalAlignment = VerticalAlignment.Center,
+            Opacity = 0.8
+        });
+
+        var modeCombo = new ComboBox { Width = 240 };
+        var selIdx = 0;
+        for (var i = 0; i < PerControllerModes.Length; i++)
+        {
+            modeCombo.Items.Add(new ComboBoxItem { Content = PerControllerModes[i].Label, Tag = PerControllerModes[i].Mode });
+            if (PerControllerModes[i].Mode == controller.OutputModeOverride) selIdx = i;
+        }
+        modeCombo.SelectedIndex = selIdx;
+        modeCombo.SelectionChanged += (_, _) =>
+        {
+            if (modeCombo.SelectedItem is not ComboBoxItem item) return;
+            var modeOverride = item.Tag as ControllerOutputMode?;
+            try
+            {
+                controller.SetOutputModeOverride(modeOverride);
+                AppendLog($"[P{controller.PadId + 1}] Output mode set to {modeOverride?.ToDisplayName() ?? "Default (global)"}.");
+                _ = CheckDriverReadinessAsync();
+            }
+            catch (Exception ex)
+            {
+                _logger?.Log($"[P{controller.PadId + 1}] Failed to switch output mode.", ex);
+            }
+        };
+        Grid.SetColumn(modeCombo, 1);
+        modePanel.Children.Add(modeCombo);
+
+        return new CardExpander
+        {
+            IsExpanded = true,
+            Margin = new Thickness(0, 0, 0, 10),
+            Header = headerGrid,
+            Content = modePanel
+        };
+    }
+
+    private void SyncGlobalOutputCombo()
+    {
+        _loadingConfig = true;
+        try
+        {
+            var cfg = new ControllerConfig(_logger);
+            cfg.Update();
+            var modeTag = cfg.ResolveGlobalOutputMode().ToConfigString();
+            for (var i = 0; i < GlobalOutputModes.Length; i++)
+            {
+                if (string.Equals(GlobalOutputModes[i].Tag, modeTag, StringComparison.OrdinalIgnoreCase))
+                {
+                    _globalOutputCombo.SelectedIndex = i;
+                    return;
+                }
+            }
+            _globalOutputCombo.SelectedIndex = 0;
+        }
+        finally
+        {
+            _loadingConfig = false;
+        }
+    }
+
+    private async Task OnGlobalOutputChangedAsync()
+    {
+        if (_loadingConfig || _globalOutputCombo.SelectedItem is not ComboBoxItem item || item.Tag is not string tag)
+        {
+            return;
+        }
+        await SaveAppSettingAsync("OutputMode", tag);
+        await CheckDriverReadinessAsync();
+    }
+
+    private async Task SaveAppSettingAsync(string key, string value)
+    {
+        try
+        {
+            var configFile = ConfigurationManager.OpenExeConfiguration(ConfigurationUserLevel.None);
+            var settings = configFile.AppSettings.Settings;
+            if (settings[key] != null)
+            {
+                settings[key].Value = value.ToLowerInvariant();
+            }
+
+            if (key == "OutputMode" && ControllerOutputModeExtensions.TryParse(value, out var mode))
+            {
+                if (settings["ShowAsXInput"] != null) settings["ShowAsXInput"].Value = mode == ControllerOutputMode.Xbox360 ? "true" : "false";
+                if (settings["ShowAsDS4"] != null) settings["ShowAsDS4"].Value = mode == ControllerOutputMode.DualShock4 ? "true" : "false";
+            }
+
+            configFile.Save(ConfigurationSaveMode.Modified);
+            ConfigurationManager.RefreshSection(configFile.AppSettings.SectionInformation.Name);
+            _formConfig.Update();
+            await Program.ApplyConfig();
+            AppendLog($"Applied setting: {key} = {value}");
+        }
+        catch (Exception ex)
+        {
+            _logger?.Log($"Error saving setting '{key}'.", ex);
+        }
+    }
+
+    private void OnWindowStateChanged(object? sender, EventArgs e)
+    {
+        if (WindowState == WindowState.Minimized)
+        {
+            HideToTray();
+        }
+    }
+
+    private void HideToTray()
+    {
+        _notifyIcon.Visible = true;
+        ShowInTaskbar = false;
+        Hide();
+    }
+
+    private void ShowFromTray()
+    {
+        Show();
+        ShowInTaskbar = true;
+        WindowState = WindowState.Normal;
+        Activate();
+        _notifyIcon.Visible = false;
+    }
+
+    private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == PowerModes.Resume)
+        {
+            _logger?.Log("Resume session.");
+            Program.SetSuspended(false);
+        }
+        else if (e.Mode == PowerModes.Suspend)
+        {
+            _logger?.Log("Suspend session.");
+            Program.SetSuspended(true);
+        }
+    }
+
+    private async void OnWindowClosing(object? sender, CancelEventArgs e)
+    {
+        if (_allowClose) return;
+        e.Cancel = true;
+        if (_closing) return;
+        _closing = true;
+        IsEnabled = false;
+
+        _logger?.Log("Closing...");
+        SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+        if (_logger != null) _logger.OnMessageLogged -= OnMessageLogged;
+        _calibration.Cancel();
+        _notifyIcon.Visible = false;
+        _notifyIcon.Dispose();
+
+        await Program.Stop();
+        _allowClose = true;
+        Close();
+    }
+
+    private void OnMessageLogged(string message, LogLevel level, Exception? e)
+    {
+        if (level == LogLevel.Debug) return;
+        AppendLog(e == null ? message : $"{message} {e.Message}");
+    }
+
+    private void AppendLog(string line)
+    {
+        _ = Dispatcher.BeginInvoke(() =>
+        {
+            _logBuffer.AppendLine(line);
+            if (_logBuffer.Length > 24000) _logBuffer.Remove(0, 8000);
+            _logTextBox.Text = _logBuffer.ToString();
+            _logScroller.ScrollToEnd();
+        });
+    }
+
+    private BitmapImage? LoadControllerIcon(IControllerDevice c)
+    {
+        var stem = c.Type switch
+        {
+            Joycon.ControllerType.Pro or Joycon.ControllerType.Pro2 or Joycon.ControllerType.GameCubeNSO => "pro",
+            Joycon.ControllerType.JoyconLeft or Joycon.ControllerType.Joycon2Left => c.IsJoined ? "jc_left" : "jc_left_s",
+            Joycon.ControllerType.JoyconRight or Joycon.ControllerType.Joycon2Right => c.IsJoined ? "jc_right" : "jc_right_s",
+            Joycon.ControllerType.SNES => "snes",
+            Joycon.ControllerType.NES => "nes",
+            Joycon.ControllerType.N64 => "n64",
+            Joycon.ControllerType.FamicomI => "famicom_i",
+            Joycon.ControllerType.FamicomII => "famicom_ii",
+            _ => "cross"
+        };
+        if (c.Charging && stem != "cross") stem += "_charging";
+
+        if (_iconCache.TryGetValue(stem, out var cached)) return cached;
+
+        try
+        {
+            using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream($"BetterJoy.Icons.{stem}.png");
+            if (stream == null)
+            {
+                _iconCache[stem] = null;
+                return null;
+            }
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.StreamSource = stream;
+            bmp.EndInit();
+            bmp.Freeze();
+            _iconCache[stem] = bmp;
+            return bmp;
+        }
+        catch
+        {
+            _iconCache[stem] = null;
+            return null;
+        }
+    }
+
+    private static CardControl MakeCardRow(string title, string subtitle, FrameworkElement trailing)
+    {
+        var header = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        header.Children.Add(new WpfTextBlock { Text = title, FontSize = 13.5, FontWeight = FontWeights.Medium });
+        if (!string.IsNullOrWhiteSpace(subtitle))
+        {
+            header.Children.Add(new WpfTextBlock { Text = subtitle, FontSize = 11.5, Opacity = 0.72, TextWrapping = TextWrapping.Wrap });
+        }
+        return new CardControl
+        {
+            Header = header,
+            Content = trailing,
+            Margin = new Thickness(0, 0, 0, 8)
+        };
+    }
+
+    private static string GetSettingHint(string key) => key switch
+    {
+        "OutputMode" => "Global virtual controller mode (xbox360, switchpro, dualsense, ds4, none)",
+        "GyroToJoyOrMouse" => "Map gyroscope input to mouse or analog stick",
+        "MotionServer" => "Enable Cemuhook DSU motion UDP server",
+        "UseHIDHide" => "Hide physical Switch controllers via HidHide",
+        "EnableRumble" => "Forward game rumble/force feedback to controllers",
+        "SwapAB" => "Swap A/B face buttons (Xbox layout)",
+        "SwapXY" => "Swap X/Y face buttons (Xbox layout)",
+        _ => string.Empty
+    };
+
+    private static void LaunchBundledInstaller(string relativePath)
+    {
+        var fullPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, relativePath);
+        if (File.Exists(fullPath))
+        {
+            Process.Start(new ProcessStartInfo { FileName = fullPath, UseShellExecute = true });
+        }
+    }
+
+    private static void OpenUrl(string url)
+        => Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+
+    private static void SetRunOnBoot(bool enable)
+    {
+        using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true);
+        if (key == null) return;
+        var name = WinForms.Application.ProductName ?? "BetterJoy";
+        if (enable)
+            key.SetValue(name, WinForms.Application.ExecutablePath);
+        else
+            key.DeleteValue(name, throwOnMissingValue: false);
+    }
+
+    private static bool IsRunOnBootSet()
+    {
+        using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", false);
+        var name = WinForms.Application.ProductName ?? "BetterJoy";
+        return key?.GetValue(name) is string path &&
+               path.Equals(WinForms.Application.ExecutablePath, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // IControllerUiHost implementation
+    public short[]? ActiveCalibrationMotionData(string serNum) => _calibration.ActiveCalibrationMotionData(serNum);
+    public ushort[]? ActiveCaliSticksData(string serNum) => _calibration.ActiveCaliSticksData(serNum);
+
+    public void AddController(IControllerDevice controller)
+    {
+        _ = Dispatcher.BeginInvoke(() =>
+        {
+            _controllers[controller.PadId] = controller;
+            RebuildControllerCards();
+        });
+    }
+
+    public void RemoveController(IControllerDevice controller)
+    {
+        _ = Dispatcher.BeginInvoke(() =>
+        {
+            _controllers.Remove(controller.PadId);
+            _batteryLevels.Remove(controller.PadId);
+            RebuildControllerCards();
+        });
+    }
+
+    public void JoinJoycon(IControllerDevice controller, IControllerDevice other)
+        => _ = Dispatcher.BeginInvoke(RebuildControllerCards);
+
+    public void SplitJoycon(IControllerDevice controller, IControllerDevice other)
+        => _ = Dispatcher.BeginInvoke(RebuildControllerCards);
+
+    public void SetBatteryColor(IControllerDevice controller, BatteryLevel batteryLevel)
+    {
+        _ = Dispatcher.BeginInvoke(() =>
+        {
+            _batteryLevels[controller.PadId] = batteryLevel;
+            RebuildControllerCards();
+        });
+    }
+
+    public void SetCharging(IControllerDevice controller, bool charging)
+        => _ = Dispatcher.BeginInvoke(RebuildControllerCards);
+
+    public void Tooltip(string msg)
+    {
+        _ = Dispatcher.BeginInvoke(() =>
+        {
+            _notifyIcon.Visible = true;
+            _notifyIcon.BalloonTipText = msg;
+            _notifyIcon.ShowBalloonTip(0);
+        });
+    }
+}

@@ -16,6 +16,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net.NetworkInformation;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -35,7 +36,9 @@ internal class Program
 
     public static JoyconManager Mgr;
 
-    private static MainForm _form;
+    private static IControllerUiHost _uiHost;
+
+    public static void SetUiHost(IControllerUiHost host) => _uiHost = host;
 
     public static readonly ConcurrentList<SController> ThirdpartyCons = [];
 
@@ -118,7 +121,7 @@ internal class Program
         var controllers = GetSavedThirdpartyControllers();
         UpdateThirdpartyControllers(controllers);
 
-        Mgr = new JoyconManager(_logger, _form);
+        Mgr = new JoyconManager(_logger, _uiHost);
         Server = new UdpServer(_logger, Mgr.Controllers);
         RuntimeContext.Mgr = Mgr;
         RuntimeContext.Server = Server;
@@ -136,7 +139,7 @@ internal class Program
 
         _logger?.Log("All systems go.");
         Mgr.Start();
-        Switch2Manager.Start(_logger, Mgr, _form);
+        Switch2Manager.Start(_logger, Mgr, _uiHost);
         _isRunning = true;
         CheckDriversForMode(ResolveConfiguredOutputMode());
     }
@@ -503,7 +506,7 @@ internal class Program
     }
 
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
         Environment.CurrentDirectory = AppDomain.CurrentDomain.BaseDirectory;
 
@@ -530,13 +533,36 @@ internal class Program
                 Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                _form = new MainForm(_logger);
-                Application.Run(_form);
+
+                var frontend = WindowsUiSelector.Select(args);
+                if (frontend == WindowsUiFrontend.WinUiFluent && TryRunWinUiFluent(_logger))
+                {
+                    return;
+                }
+
+                var form = new MainForm(_logger);
+                SetUiHost(form);
+                Application.Run(form);
             }
             finally
             {
                 _logger?.Dispose();
             }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool TryRunWinUiFluent(Logger logger)
+    {
+        try
+        {
+            WinUi.FluentApp.Run(logger);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            logger?.Log($"WinUI Fluent frontend unavailable ({ex.GetType().Name}: {ex.Message}); falling back to WinForms.", LogLevel.Warning);
+            return false;
         }
     }
 
