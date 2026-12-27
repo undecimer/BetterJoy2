@@ -178,7 +178,19 @@ public sealed partial class MainWindow : Window, IBetterJoyDesktopWindow
             _inProcessEngine.Start();
             try
             {
-                _inProcessIpc = new LinuxDaemonIpcServer(_inProcessEngine);
+                _inProcessIpc = new LinuxDaemonIpcServer(
+                    _inProcessEngine,
+                    onShowUi: () => Dispatcher.UIThread.Post(() =>
+                    {
+                        Show();
+                        Activate();
+                    }),
+                    onShutdownRequested: () => Dispatcher.UIThread.Post(() =>
+                    {
+                        ForceQuit = true;
+                        ShutdownEngineSync();
+                        Close();
+                    }));
                 _inProcessIpc.Start();
             }
             catch (Exception ex)
@@ -197,6 +209,16 @@ public sealed partial class MainWindow : Window, IBetterJoyDesktopWindow
         if (_shuttingDown) return;
         _shuttingDown = true;
         _refreshTimer.Stop();
+
+        if (_usingDaemon && ForceQuit)
+        {
+            try
+            {
+                Task.Run(() => _ipcClient.TryRequestShutdownAsync(1500)).Wait(TimeSpan.FromSeconds(2));
+            }
+            catch { }
+        }
+
         try { _inProcessIpc?.Dispose(); } catch { }
         _inProcessIpc = null;
         var engine = _inProcessEngine;

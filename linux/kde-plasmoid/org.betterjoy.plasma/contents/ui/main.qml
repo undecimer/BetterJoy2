@@ -310,6 +310,13 @@ PlasmoidItem {
                 icon.name: "view-refresh-symbolic"
                 onClicked: root.pollStatus()
             }
+
+            PlasmaComponents.Button {
+                text: "Quit"
+                icon.name: "application-exit-symbolic"
+                enabled: root.daemonOnline
+                onClicked: root.runCmd(root.cliPath + " quit")
+            }
         }
     }
 }

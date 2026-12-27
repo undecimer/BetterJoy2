@@ -39,13 +39,14 @@ internal static class AdwaitaApp
             t?.Dispose();
 
             mainWindow?.PrepareShutdown();
-            session.ShutdownSync();
+            session.ShutdownSync(stopRemoteDaemon: mainWindow?.ForceQuit ?? true);
         }
 
         void ShowMainWindow()
         {
             GLib.Functions.IdleAdd(0, () =>
             {
+                tray?.EnsureRegistered();
                 mainWindow?.ShowAndPresent();
                 return false;
             });
@@ -55,6 +56,7 @@ internal static class AdwaitaApp
         {
             GLib.Functions.IdleAdd(0, () =>
             {
+                tray?.EnsureRegistered();
                 mainWindow?.ShowAndPresent();
                 mainWindow?.TriggerPairFromOutside();
                 return false;
@@ -72,15 +74,23 @@ internal static class AdwaitaApp
             });
         }
 
+        session.SetHostCallbacks(ShowMainWindow, QuitFromTray);
+
         app.OnActivate += (_, _) =>
         {
             if (mainWindow != null)
             {
+                tray?.EnsureRegistered();
                 mainWindow.ShowAndPresent();
                 return;
             }
 
-            mainWindow = new AdwaitaMainWindow(app, session, Cleanup);
+            mainWindow = new AdwaitaMainWindow(
+                app,
+                session,
+                Cleanup,
+                isTrayAvailable: () => tray?.IsTrayVisible ?? false,
+                ensureTrayRegistered: () => tray?.EnsureRegistered());
             tray = new LinuxStatusNotifierTray(ShowMainWindow, TriggerPairFromTray, QuitFromTray);
             tray.Start();
             mainWindow.Present();

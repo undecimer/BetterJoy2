@@ -1,6 +1,8 @@
 using System;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using Avalonia;
+using BetterJoy.Linux.Ipc;
 
 namespace BetterJoy.App;
 
@@ -11,7 +13,27 @@ internal static class Program
     [STAThread]
     public static void Main(string[] args)
     {
-        var frontend = UiFrontendSelector.Select(args, out var remainingArgs);
+        var allowMultiple = args.Any(a => string.Equals(a, "--allow-multiple", StringComparison.OrdinalIgnoreCase));
+        var filteredArgs = allowMultiple
+            ? args.Where(a => !string.Equals(a, "--allow-multiple", StringComparison.OrdinalIgnoreCase)).ToArray()
+            : args;
+
+        if (!allowMultiple)
+        {
+            try
+            {
+                if (new LinuxDaemonIpcClient().TryShowUiAsync(800).GetAwaiter().GetResult())
+                {
+                    return;
+                }
+            }
+            catch
+            {
+                // No reachable existing GUI instance; proceed with normal startup.
+            }
+        }
+
+        var frontend = UiFrontendSelector.Select(filteredArgs, out var remainingArgs);
         if (frontend == UiFrontend.Adwaita)
         {
             if (TryRunAdwaita(remainingArgs))

@@ -27,6 +27,7 @@ public static class Program
         return cmd switch
         {
             "run" or "daemon" => await RunDaemonAsync(),
+            "quit" or "stop" => await QuitAsync(),
             "status" => await StatusAsync(args.Skip(1).ToArray()),
             "pair" => await PairAsync(args.Skip(1).ToArray()),
             "join" or "split" => await SimpleActionAsync(cmd, args.Skip(1).ToArray()),
@@ -46,8 +47,13 @@ public static class Program
     private static async Task<int> RunDaemonAsync()
     {
         using var engine = new BetterJoyLinuxEngine();
-        using var ipc = new LinuxDaemonIpcServer(engine);
         using var stopCts = new CancellationTokenSource();
+        using var ipc = new LinuxDaemonIpcServer(
+            engine,
+            onShutdownRequested: () =>
+            {
+                try { stopCts.Cancel(); } catch (ObjectDisposedException) { }
+            });
 
         engine.LogEmitted += line =>
             Console.WriteLine($"{line.Timestamp:HH:mm:ss} [{line.Level.ToUpperInvariant(),-7}] {line.Message}");
@@ -83,6 +89,33 @@ public static class Program
         AppDomain.CurrentDomain.ProcessExit -= onProcessExit;
         await engine.StopAsync();
         return 0;
+    }
+
+    private static async Task<int> QuitAsync()
+    {
+        var client = new LinuxDaemonIpcClient();
+        if (!client.IsDaemonAvailable())
+        {
+            Console.Error.WriteLine("BetterJoy daemon is not running.");
+            return 1;
+        }
+
+        try
+        {
+            var resp = await client.CallAsync(new IpcRequest("shutdown"));
+            if (!resp.Ok)
+            {
+                Console.Error.WriteLine($"Failed to stop BetterJoy: {resp.Error}");
+                return 1;
+            }
+            Console.WriteLine("BetterJoy shutdown requested.");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Failed to stop BetterJoy: {ex.Message}");
+            return 1;
+        }
     }
 
     private static async Task<int> StatusAsync(string[] args)
@@ -512,6 +545,7 @@ public static class Program
 
             Commands:
               run                         Start daemon (DSU :26760 + HID/USB + BLE + IPC)
+              quit                        Stop the running BetterJoy2 daemon or GUI
               status [--json]             Show connected controllers and status
               pair [--timeout N]          Pair a Switch 2 controller in sync mode (BLE)
               join <id|serial>            Join/split Joy-Con pair

@@ -451,6 +451,19 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
             L.LanguageChanged -= _langChangedHandler;
             if (ForceQuit) ShutdownEngineSync();
         };
+
+        _session.SetHostCallbacks(
+            onShowUi: () => Dispatcher.UIThread.Post(() =>
+            {
+                Show();
+                Activate();
+            }),
+            onShutdownRequested: () => Dispatcher.UIThread.Post(() =>
+            {
+                ForceQuit = true;
+                ShutdownEngineSync();
+                Close();
+            }));
     }
 
     private async void HandleWindowClosing(object? sender, WindowClosingEventArgs e)
@@ -1371,7 +1384,7 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
         if (_shuttingDown) return;
         _shuttingDown = true;
         _refreshTimer.Stop();
-        _session.ShutdownSync();
+        _session.ShutdownSync(stopRemoteDaemon: ForceQuit);
     }
 
     private void AppendLog(string line)

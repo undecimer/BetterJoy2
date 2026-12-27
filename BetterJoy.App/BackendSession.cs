@@ -26,10 +26,18 @@ public sealed class BackendSession : IDisposable
     private LinuxDaemonIpcServer? _inProcessIpc;
     private Action<LogLine>? _logEmittedHandler;
     private Action? _stateChangedHandler;
+    private Action? _onShowUi;
+    private Action? _onShutdownRequested;
     private volatile bool _shuttingDown;
 
     public event Action<EngineStatusSnapshot>? StatusChanged;
     public event Action<string>? LogLineAppended;
+
+    public void SetHostCallbacks(Action? onShowUi, Action? onShutdownRequested)
+    {
+        _onShowUi = onShowUi;
+        _onShutdownRequested = onShutdownRequested;
+    }
 
     public bool UsingDaemon { get; private set; }
     public bool IsShuttingDown => _shuttingDown;
@@ -110,7 +118,10 @@ public sealed class BackendSession : IDisposable
 
         try
         {
-            _inProcessIpc = new LinuxDaemonIpcServer(engine);
+            _inProcessIpc = new LinuxDaemonIpcServer(
+                engine,
+                onShowUi: _onShowUi,
+                onShutdownRequested: _onShutdownRequested);
             _inProcessIpc.Start();
         }
         catch (Exception ex)
@@ -448,10 +459,19 @@ public sealed class BackendSession : IDisposable
         LogLineAppended?.Invoke(line);
     }
 
-    public void ShutdownSync()
+    public void ShutdownSync(bool stopRemoteDaemon = false)
     {
         if (_shuttingDown) return;
         _shuttingDown = true;
+
+        if (UsingDaemon && stopRemoteDaemon)
+        {
+            try
+            {
+                Task.Run(() => _ipcClient.TryRequestShutdownAsync(1500)).Wait(TimeSpan.FromSeconds(2));
+            }
+            catch { }
+        }
 
         try { _inProcessIpc?.Dispose(); } catch { }
         _inProcessIpc = null;

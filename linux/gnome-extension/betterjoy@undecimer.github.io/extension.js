@@ -56,6 +56,16 @@ function launchBetterJoyGui() {
     }
 }
 
+async function openBetterJoyGui(isRunning) {
+    if (isRunning) {
+        const resp = await callDaemonIpc({ Method: 'ui.show' }, 2);
+        if (resp && resp.Ok && resp.Data?.shown) {
+            return;
+        }
+    }
+    launchBetterJoyGui();
+}
+
 function groupControllers(controllers) {
     const byPath = new Map();
     for (const c of controllers) {
@@ -117,7 +127,7 @@ const BetterJoyToggle = GObject.registerClass(
 
             this.connect('clicked', () => {
                 Main.panel.statusArea.quickSettings.menu?.close();
-                launchBetterJoyGui();
+                openBetterJoyGui(this._lastStatus !== null);
             });
 
             this._menuStateId = this.menu.connect('open-state-changed', (_m, isOpen) => {
@@ -198,9 +208,36 @@ const BetterJoyToggle = GObject.registerClass(
             const openItem = new PopupMenu.PopupMenuItem(t(this._lang, 'open_app'));
             openItem.connect('activate', () => {
                 Main.panel.statusArea.quickSettings.menu?.close();
-                launchBetterJoyGui();
+                openBetterJoyGui(this._lastStatus !== null);
             });
             this._actionsSection.addMenuItem(openItem);
+
+            if (this._lastStatus !== null) {
+                const quitItem = new PopupMenu.PopupMenuItem(t(this._lang, 'quit_app'));
+                quitItem.connect('activate', () => {
+                    Main.panel.statusArea.quickSettings.menu?.close();
+                    this._runQuit();
+                });
+                this._actionsSection.addMenuItem(quitItem);
+            }
+        }
+
+        async _runQuit() {
+            if (this._destroyed) {
+                return;
+            }
+            await callDaemonIpc({ Method: 'shutdown' }, 3);
+            if (this._destroyed) {
+                return;
+            }
+            this._lastStatus = null;
+            this._render();
+            GLib.timeout_add(GLib.PRIORITY_DEFAULT, 400, () => {
+                if (!this._destroyed) {
+                    this.refresh();
+                }
+                return GLib.SOURCE_REMOVE;
+            });
         }
 
         async _setGlobalMode(modeTag) {

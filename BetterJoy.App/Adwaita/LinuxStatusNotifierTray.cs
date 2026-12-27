@@ -34,9 +34,18 @@ internal sealed class LinuxStatusNotifierTray : IDisposable
 
     private Connection? _conn;
     private CancellationTokenSource? _cts;
+    private IDisposable? _nameOwnerSub;
+    private IDisposable? _hostRegSub;
+    private IDisposable? _hostUnregSub;
+    private readonly SemaphoreSlim _registerLock = new(1, 1);
+    private string? _serviceName;
+    private volatile bool _isRegisteredWithWatcher;
+    private volatile bool _hostRegistered;
     private volatile bool _disposed;
     private uint _menuRevision = 1;
     private readonly Action _langChangedHandler;
+
+    public bool IsTrayVisible => !_disposed && _isRegisteredWithWatcher && _hostRegistered;
 
     public LinuxStatusNotifierTray(Action onShow, Action onPair, Action onQuit, string iconName = "betterjoy-symbolic")
     {
@@ -88,14 +97,222 @@ internal sealed class LinuxStatusNotifierTray : IDisposable
             {
                 serviceName = conn.UniqueName ?? serviceName;
             }
+            _serviceName = serviceName;
 
-            var regMsg = BuildRegisterMessage(conn, serviceName);
-            await conn.CallMethodAsync(regMsg).ConfigureAwait(false);
+            await SubscribeWatcherSignalsAsync(conn, ct).ConfigureAwait(false);
+            await RefreshAndEnsureRegisteredAsync(ct).ConfigureAwait(false);
+
+            // Lightweight watchdog: recovers cleanly if appindicatorsupport/GNOME reloads
+            // its StatusNotifierWatcher without dropping our bus name.
+            while (!ct.IsCancellationRequested && !_disposed)
+            {
+                try
+                {
+                    await Task.Delay(8000, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+
+                if (_disposed || ct.IsCancellationRequested)
+                {
+                    break;
+                }
+
+                await RefreshAndEnsureRegisteredAsync(ct).ConfigureAwait(false);
+            }
         }
         catch
         {
             // Tray icon is optional on minimal compositors without StatusNotifierWatcher.
         }
+    }
+
+    public void EnsureRegistered()
+    {
+        if (_disposed) return;
+        var cts = _cts;
+        if (cts == null || cts.IsCancellationRequested) return;
+        var ct = cts.Token;
+        _ = Task.Run(() => RefreshAndEnsureRegisteredAsync(ct), ct);
+    }
+
+    private async Task SubscribeWatcherSignalsAsync(Connection conn, CancellationToken ct)
+    {
+        try
+        {
+            _nameOwnerSub ??= await conn.AddMatchAsync(
+                new MatchRule
+                {
+                    Type = MessageType.Signal,
+                    Sender = DBusService,
+                    Interface = DBusInterface,
+                    Member = "NameOwnerChanged",
+                    Arg0 = WatcherService
+                },
+                (Message m, object? _) => ReadNameOwnerChanged(m),
+                (Exception? _, object? __, object? ___, object? ____) => { },
+                readerState: null,
+                emitOnCapturedContext: false,
+                flags: ObserverFlags.None).ConfigureAwait(false);
+        }
+        catch { }
+
+        try
+        {
+            _hostRegSub ??= await conn.AddMatchAsync(
+                new MatchRule
+                {
+                    Type = MessageType.Signal,
+                    Interface = WatcherInterface,
+                    Member = "StatusNotifierHostRegistered"
+                },
+                (Message _, object? __) =>
+                {
+                    _hostRegistered = true;
+                    EnsureRegistered();
+                    return null;
+                },
+                (Exception? _, object? __, object? ___, object? ____) => { },
+                readerState: null,
+                emitOnCapturedContext: false,
+                flags: ObserverFlags.None).ConfigureAwait(false);
+        }
+        catch { }
+
+        try
+        {
+            _hostUnregSub ??= await conn.AddMatchAsync(
+                new MatchRule
+                {
+                    Type = MessageType.Signal,
+                    Interface = WatcherInterface,
+                    Member = "StatusNotifierHostUnregistered"
+                },
+                (Message _, object? __) =>
+                {
+                    EnsureRegistered();
+                    return null;
+                },
+                (Exception? _, object? __, object? ___, object? ____) => { },
+                readerState: null,
+                emitOnCapturedContext: false,
+                flags: ObserverFlags.None).ConfigureAwait(false);
+        }
+        catch { }
+
+        _ = ct;
+    }
+
+    private object? ReadNameOwnerChanged(Message m)
+    {
+        try
+        {
+            var reader = m.GetBodyReader();
+            _ = reader.ReadString(); // name
+            _ = reader.ReadString(); // oldOwner
+            var newOwner = reader.ReadString();
+            if (string.IsNullOrEmpty(newOwner))
+            {
+                _isRegisteredWithWatcher = false;
+                _hostRegistered = false;
+            }
+            else
+            {
+                _isRegisteredWithWatcher = false;
+                EnsureRegistered();
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    private async Task RefreshAndEnsureRegisteredAsync(CancellationToken ct)
+    {
+        if (_disposed || ct.IsCancellationRequested) return;
+        var conn = _conn;
+        var serviceName = _serviceName;
+        if (conn == null || string.IsNullOrEmpty(serviceName)) return;
+
+        bool entered = false;
+        try
+        {
+            entered = await _registerLock.WaitAsync(0, ct).ConfigureAwait(false);
+            if (!entered) return;
+
+            bool hostRegistered = await conn.CallMethodAsync(
+                BuildGetWatcherPropertyMessage(conn, "IsStatusNotifierHostRegistered"),
+                (Message msg, object? _) =>
+                {
+                    var r = msg.GetBodyReader();
+                    var v = r.ReadVariantValue();
+                    return v.Type == VariantValueType.Bool && v.GetBool();
+                }).ConfigureAwait(false);
+            _hostRegistered = hostRegistered;
+
+            string[] items = await conn.CallMethodAsync(
+                BuildGetWatcherPropertyMessage(conn, "RegisteredStatusNotifierItems"),
+                (Message msg, object? _) =>
+                {
+                    var r = msg.GetBodyReader();
+                    var v = r.ReadVariantValue();
+                    return v.Type == VariantValueType.Array ? v.GetArray<string>() : [];
+                }).ConfigureAwait(false);
+
+            var uniqueName = conn.UniqueName;
+            bool isPresent = false;
+            foreach (var item in items)
+            {
+                if (item.StartsWith(serviceName, StringComparison.Ordinal)
+                    || (!string.IsNullOrEmpty(uniqueName) && item.StartsWith(uniqueName, StringComparison.Ordinal)))
+                {
+                    isPresent = true;
+                    break;
+                }
+            }
+
+            if (!isPresent)
+            {
+                var regMsg = BuildRegisterMessage(conn, serviceName);
+                await conn.CallMethodAsync(regMsg).ConfigureAwait(false);
+                _isRegisteredWithWatcher = true;
+            }
+            else
+            {
+                _isRegisteredWithWatcher = true;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Shutting down cleanly.
+        }
+        catch
+        {
+            _hostRegistered = false;
+            _isRegisteredWithWatcher = false;
+        }
+        finally
+        {
+            if (entered)
+            {
+                try { _registerLock.Release(); } catch { }
+            }
+        }
+    }
+
+    private static MessageBuffer BuildGetWatcherPropertyMessage(Connection conn, string propName)
+    {
+        using var writer = conn.GetMessageWriter();
+        writer.WriteMethodCallHeader(
+            destination: WatcherService,
+            path: WatcherPath,
+            @interface: PropertiesInterface,
+            signature: "ss",
+            member: "Get");
+        writer.WriteString(WatcherInterface);
+        writer.WriteString(propName);
+        return writer.CreateMessage();
     }
 
     private static MessageBuffer BuildRequestNameMessage(Connection conn, string serviceName)
@@ -269,10 +486,18 @@ internal sealed class LinuxStatusNotifierTray : IDisposable
         L.LanguageChanged -= _langChangedHandler;
 
         try { _cts?.Cancel(); } catch { }
+        try { _nameOwnerSub?.Dispose(); } catch { }
+        try { _hostRegSub?.Dispose(); } catch { }
+        try { _hostUnregSub?.Dispose(); } catch { }
+        _nameOwnerSub = null;
+        _hostRegSub = null;
+        _hostUnregSub = null;
         try { _conn?.Dispose(); } catch { }
         _conn = null;
         try { _cts?.Dispose(); } catch { }
         _cts = null;
+        _isRegisteredWithWatcher = false;
+        _hostRegistered = false;
     }
 
     private sealed class SniMethodHandler(LinuxStatusNotifierTray owner) : IMethodHandler

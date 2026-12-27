@@ -33,16 +33,24 @@ public sealed class LinuxDaemonIpcServer : IDisposable
 {
     private readonly BetterJoyLinuxEngine _engine;
     private readonly string _socketPath;
+    private readonly Action? _onShowUi;
+    private readonly Action? _onShutdownRequested;
     private Socket? _listener;
     private CancellationTokenSource? _cts;
     private Task? _acceptTask;
 
     public string SocketPath => _socketPath;
 
-    public LinuxDaemonIpcServer(BetterJoyLinuxEngine engine, string? socketPath = null)
+    public LinuxDaemonIpcServer(
+        BetterJoyLinuxEngine engine,
+        string? socketPath = null,
+        Action? onShowUi = null,
+        Action? onShutdownRequested = null)
     {
         _engine = engine;
         _socketPath = socketPath ?? LinuxDaemonIpcPaths.SocketPath;
+        _onShowUi = onShowUi;
+        _onShutdownRequested = onShutdownRequested;
     }
 
     public void Start()
@@ -169,6 +177,27 @@ public sealed class LinuxDaemonIpcServer : IDisposable
                 _engine.RefreshVirtualControllersAfterRulesUpdate();
                 return Ok(_engine.GetStatus());
 
+            case "ui.show":
+                if (_onShowUi != null)
+                {
+                    _onShowUi();
+                    return Ok(new { shown = true });
+                }
+                return Ok(new { shown = false });
+
+            case "shutdown":
+                if (_onShutdownRequested == null)
+                {
+                    return new IpcResponse(false, "Shutdown not supported by this host.");
+                }
+                var shutdownCallback = _onShutdownRequested;
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(60).ConfigureAwait(false);
+                    shutdownCallback();
+                });
+                return Ok(new { shuttingDown = true });
+
             default:
                 return new IpcResponse(false, $"Unknown IPC method '{req.Method}'.");
         }
@@ -224,6 +253,39 @@ public sealed class LinuxDaemonIpcClient(string? socketPath = null)
         catch
         {
             return null;
+        }
+    }
+
+    public async Task<bool> TryShowUiAsync(int timeoutMs = 1000)
+    {
+        if (!IsDaemonAvailable()) return false;
+        try
+        {
+            using var cts = new CancellationTokenSource(timeoutMs);
+            var resp = await CallAsync(new IpcRequest("ui.show"), cts.Token).ConfigureAwait(false);
+            return resp.Ok
+                && resp.Data != null
+                && resp.Data.Value.TryGetProperty("shown", out var shown)
+                && shown.ValueKind == JsonValueKind.True;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public async Task<bool> TryRequestShutdownAsync(int timeoutMs = 2000)
+    {
+        if (!IsDaemonAvailable()) return false;
+        try
+        {
+            using var cts = new CancellationTokenSource(timeoutMs);
+            var resp = await CallAsync(new IpcRequest("shutdown"), cts.Token).ConfigureAwait(false);
+            return resp.Ok;
+        }
+        catch
+        {
+            return false;
         }
     }
 }

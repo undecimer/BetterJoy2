@@ -66,6 +66,8 @@ internal sealed class AdwaitaMainWindow
     private readonly Adw.Application _app;
     private readonly BackendSession _session;
     private readonly Action _onShutdownRequested;
+    private readonly Func<bool>? _isTrayAvailable;
+    private readonly Action? _ensureTrayRegistered;
     private readonly Adw.ApplicationWindow _window;
     private readonly Adw.ToastOverlay _toastOverlay;
     private readonly Adw.ViewStack _viewStack;
@@ -138,11 +140,18 @@ internal sealed class AdwaitaMainWindow
 
     public bool ForceQuit { get; set; }
 
-    public AdwaitaMainWindow(Adw.Application app, BackendSession session, Action onShutdownRequested)
+    public AdwaitaMainWindow(
+        Adw.Application app,
+        BackendSession session,
+        Action onShutdownRequested,
+        Func<bool>? isTrayAvailable = null,
+        Action? ensureTrayRegistered = null)
     {
         _app = app;
         _session = session;
         _onShutdownRequested = onShutdownRequested;
+        _isTrayAvailable = isTrayAvailable;
+        _ensureTrayRegistered = ensureTrayRegistered;
 
         RegisterAppActions();
 
@@ -309,7 +318,7 @@ internal sealed class AdwaitaMainWindow
         var behavior = (_configuredCloseBehavior ?? "ask").Trim().ToLowerInvariant();
         if (behavior == "tray")
         {
-            _window.SetVisible(false);
+            HideToTrayOrMinimize();
             return true;
         }
 
@@ -358,7 +367,7 @@ internal sealed class AdwaitaMainWindow
                     SyncCloseBehaviorCombo();
                     _ = _session.SetConfigAsync("CloseBehavior", "tray");
                 }
-                _window.SetVisible(false);
+                HideToTrayOrMinimize();
             }
             else if (response == "quit")
             {
@@ -375,6 +384,20 @@ internal sealed class AdwaitaMainWindow
         };
 
         dialog.Present(_window);
+    }
+
+    private void HideToTrayOrMinimize()
+    {
+        _ensureTrayRegistered?.Invoke();
+        if (_isTrayAvailable?.Invoke() != false)
+        {
+            _window.SetVisible(false);
+        }
+        else
+        {
+            // No active StatusNotifier tray host: minimize instead of hiding so the dock icon remains accessible.
+            _window.Minimize();
+        }
     }
 
     public void PrepareShutdown()
