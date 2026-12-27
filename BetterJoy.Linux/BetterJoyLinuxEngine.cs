@@ -67,7 +67,8 @@ public sealed record EngineStatusSnapshot(
     bool UhidAccessible = true,
     string? SystemRulesSummary = null,
     string? ProtonCompatWarningGame = null,
-    string? ProtonCompatWarningMode = null);
+    string? ProtonCompatWarningMode = null,
+    bool BlePassiveMonitorActive = false);
 
 public sealed record LogLine(DateTime Timestamp, string Level, string Message);
 
@@ -233,7 +234,7 @@ public sealed class BetterJoyLinuxEngine : IControllerUiHost, IDisposable
         Manager.SetHotplugMonitor(_hotplugMonitor);
         _manager.Start();
 
-        _bleManager = new LinuxSwitch2BleManager(_logger, _manager, this);
+        _bleManager = new LinuxSwitch2BleManager(_logger, _manager, this, _programConfig.AutoDiscoverSwitch2Ble);
         _bleManager.Start();
 
         _usbManager = new LinuxSwitch2UsbManager(_logger, _manager, this, () => _programConfig.UseHIDHide);
@@ -337,7 +338,8 @@ public sealed class BetterJoyLinuxEngine : IControllerUiHost, IDisposable
             UhidAccessible: rules.UhidAccessible,
             SystemRulesSummary: rules.Summary,
             ProtonCompatWarningGame: protonWarning?.GameName,
-            ProtonCompatWarningMode: protonWarning?.AffectedModes);
+            ProtonCompatWarningMode: protonWarning?.AffectedModes,
+            BlePassiveMonitorActive: _bleManager?.UsingPassiveMonitor ?? false);
     }
 
     public SystemRulesStatus RefreshVirtualControllersAfterRulesUpdate()
@@ -496,6 +498,10 @@ public sealed class BetterJoyLinuxEngine : IControllerUiHost, IDisposable
         }
 
         _programConfig.Update();
+        if (string.Equals(key, "AutoDiscoverSwitch2Ble", StringComparison.OrdinalIgnoreCase))
+        {
+            _bleManager?.SetAutoDiscover(_programConfig.AutoDiscoverSwitch2Ble);
+        }
         _manager?.ApplyAllConfigs(showErrors: false);
         StateChanged?.Invoke();
     }

@@ -182,6 +182,7 @@
                         <CheckBox x:Name="ChkHide" Content="Hide physical device (EVIOCGRAB)" Foreground="#DCE3EE" Click="OnSettingToggled" Tag="UseHidHide" />
                         <CheckBox x:Name="ChkMotion" Content="DSU motion server (:26760)" Foreground="#DCE3EE" Click="OnSettingToggled" Tag="MotionServer" />
                         <CheckBox x:Name="ChkRumble" Content="Enable rumble / FF" Foreground="#DCE3EE" Click="OnSettingToggled" Tag="EnableRumble" />
+                        <CheckBox x:Name="ChkAutoDiscoverBle" Content="Auto-discover Switch 2 (BLE)" Foreground="#DCE3EE" Click="OnSettingToggled" Tag="AutoDiscoverSwitch2Ble" />
                         <Separator Background="#2B3342" Margin="0,4" />
                         <CheckBox x:Name="ChkSwapAB" Content="Swap A / B (Xbox layout)" Foreground="#DCE3EE" Click="OnSettingToggled" Tag="SwapAB" />
                         <CheckBox x:Name="ChkSwapXY" Content="Swap X / Y (Xbox layout)" Foreground="#DCE3EE" Click="OnSettingToggled" Tag="SwapXY" />
@@ -210,14 +211,29 @@
             </Border>
         </Grid>
 
-        <!-- Live Log Panel -->
-        <Border Grid.Row="3" Classes="card" Height="170" Padding="14,10">
-            <Grid RowDefinitions="Auto,*">
-                <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,6">
-                    <TextBlock x:Name="LogsTitleText" Text="Activity Log" FontSize="13" FontWeight="SemiBold" Foreground="#CBD5E1" />
-                    <Button x:Name="CopyLogsButton" Grid.Column="1" Classes="ghost" Content="Copy Logs" Padding="9,4" FontSize="11" Click="OnCopyLogsClicked" />
+        <!-- Live Log & Diagnostics Panel -->
+        <Border Grid.Row="3" Classes="card" Height="210" Padding="14,10">
+            <Grid RowDefinitions="Auto,Auto,*">
+                <Grid ColumnDefinitions="*,180,Auto,Auto,Auto" Margin="0,0,0,6">
+                    <TextBlock x:Name="LogsTitleText" Text="Activity Log" FontSize="13" FontWeight="SemiBold" Foreground="#CBD5E1" VerticalAlignment="Center" />
+                    <TextBox x:Name="LogSearchBox" Grid.Column="1" Watermark="Filter logs..." FontSize="11.5" Padding="8,4" Margin="0,0,6,0" Background="#0F1217" Foreground="#E2E8F0" BorderBrush="#2B3342" CornerRadius="6" TextChanged="OnLogSearchChanged" />
+                    <ToggleButton x:Name="LogWarnOnlyToggle" Grid.Column="2" Content="Warn+" FontSize="11" Padding="9,4" Margin="0,0,6,0" Click="OnLogWarnToggled" />
+                    <Button x:Name="ClearLogsButton" Grid.Column="3" Classes="ghost" Content="Clear" Padding="9,4" FontSize="11" Margin="0,0,6,0" Click="OnClearLogsClicked" />
+                    <Button x:Name="CopyLogsButton" Grid.Column="4" Classes="ghost" Content="Copy Logs" Padding="9,4" FontSize="11" Click="OnCopyLogsClicked" />
                 </Grid>
-                <ScrollViewer x:Name="LogScroller" Grid.Row="1">
+                <Border x:Name="DoctorPanel" Grid.Row="1" IsVisible="False" CornerRadius="8" Padding="10,8" Margin="0,0,0,6" Background="#121822" BorderBrush="#2B3342" BorderThickness="1">
+                    <StackPanel Spacing="6">
+                        <Grid ColumnDefinitions="*,Auto,Auto">
+                            <TextBlock x:Name="DoctorSummaryText" FontSize="12" FontWeight="SemiBold" Foreground="#E2E8F0" VerticalAlignment="Center" />
+                            <Button x:Name="DoctorRecheckButton" Grid.Column="1" Classes="ghost" Content="Re-check" FontSize="11" Padding="8,3" Margin="0,0,6,0" Click="OnDoctorClicked" />
+                            <Button x:Name="DoctorCloseButton" Grid.Column="2" Classes="ghost" Content="×" FontSize="11" Padding="8,3" Click="OnCloseDoctorClicked" />
+                        </Grid>
+                        <ScrollViewer MaxHeight="95">
+                            <StackPanel x:Name="DoctorChecksPanel" Spacing="4" />
+                        </ScrollViewer>
+                    </StackPanel>
+                </Border>
+                <ScrollViewer x:Name="LogScroller" Grid.Row="2">
                     <TextBox x:Name="LogTextBox"
                              IsReadOnly="True"
                              AcceptsReturn="True"

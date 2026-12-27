@@ -139,7 +139,7 @@ internal class Program
 
         _logger?.Log("All systems go.");
         Mgr.Start();
-        Switch2Manager.Start(_logger, Mgr, _uiHost);
+        Switch2Manager.Start(_logger, Mgr, _uiHost, Config.AutoDiscoverSwitch2Ble);
         _isRunning = true;
         CheckDriversForMode(ResolveConfiguredOutputMode());
     }
@@ -622,6 +622,11 @@ internal class Program
         }
 
         Mgr?.ApplyAllConfigs();
+
+        if (oldConfig.AutoDiscoverSwitch2Ble != Config.AutoDiscoverSwitch2Ble)
+        {
+            Switch2Manager.Instance?.SetAutoDiscover(Config.AutoDiscoverSwitch2Ble);
+        }
 
         if (oldOutputMode != newOutputMode)
         {

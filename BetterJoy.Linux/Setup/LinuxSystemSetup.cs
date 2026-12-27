@@ -11,6 +11,22 @@ using BetterJoy.Linux.UInput;
 
 namespace BetterJoy.Linux.Setup;
 
+public enum DiagnosticSeverity
+{
+    Ok,
+    Info,
+    Warning,
+    Error
+}
+
+public sealed record DiagnosticCheckItem(
+    string Id,
+    string Title,
+    string Detail,
+    DiagnosticSeverity Severity,
+    string? FixActionId = null,
+    string? FixLabel = null);
+
 public sealed record SystemRulesStatus(
     bool IsUpToDate,
     int InstalledRulesVersion,
@@ -102,6 +118,94 @@ public static class LinuxSystemSetup
         }
 
         return false;
+    }
+
+    public static System.Collections.Generic.IReadOnlyList<DiagnosticCheckItem> RunDiagnostics(EngineStatusSnapshot? status = null)
+    {
+        var items = new System.Collections.Generic.List<DiagnosticCheckItem>();
+        var rules = CheckStatus();
+
+        items.Add(rules.UinputAccessible
+            ? new DiagnosticCheckItem("uinput", "/dev/uinput (Virtual Gamepad)", "Read/write access OK — Xbox 360 and fallback controllers ready.", DiagnosticSeverity.Ok)
+            : new DiagnosticCheckItem("uinput", "/dev/uinput (Virtual Gamepad)", "Permission denied or unavailable — virtual controllers cannot be created.", DiagnosticSeverity.Error, "update_rules", "Update System Rules"));
+
+        items.Add(rules.UhidAccessible
+            ? new DiagnosticCheckItem("uhid", "/dev/uhid (Native HID)", "Read/write access OK — DualSense, DS4, Switch Pro Gyro & HD Rumble enabled.", DiagnosticSeverity.Ok)
+            : new DiagnosticCheckItem("uhid", "/dev/uhid (Native HID)", "Unavailable — falling back to /dev/uinput without native HID motion/haptics.", DiagnosticSeverity.Warning, "update_rules", "Update System Rules"));
+
+        if (rules.InstalledRulesVersion >= rules.RequiredRulesVersion)
+        {
+            items.Add(new DiagnosticCheckItem("udev", "System udev Rules", $"Installed v{rules.InstalledRulesVersion} (up to date).", DiagnosticSeverity.Ok));
+        }
+        else if (rules.InstalledRulesVersion == 0)
+        {
+            items.Add(new DiagnosticCheckItem("udev", "System udev Rules", $"Missing (required v{rules.RequiredRulesVersion}). Install rules for full controller permissions.", DiagnosticSeverity.Warning, "update_rules", "Update System Rules"));
+        }
+        else
+        {
+            items.Add(new DiagnosticCheckItem("udev", "System udev Rules", $"Update available: v{rules.InstalledRulesVersion} → v{rules.RequiredRulesVersion}.", DiagnosticSeverity.Warning, "update_rules", "Update System Rules"));
+        }
+
+        var btPresent = status?.BluetoothAdapterAvailable ?? Switch2.Ble.LinuxBleScanner.HasSystemBluetoothAdapter();
+        if (btPresent)
+        {
+            var macText = !string.IsNullOrWhiteSpace(status?.BluetoothAdapterMac) ? $" ({status.BluetoothAdapterMac})" : string.Empty;
+            var monText = status?.BlePassiveMonitorActive == true
+                ? "Passive AdvertisementMonitor1 active"
+                : "Active LE discovery / ready for pairing";
+            items.Add(new DiagnosticCheckItem("bt", "Bluetooth Adapter", $"Detected{macText} · {monText}.", DiagnosticSeverity.Ok));
+        }
+        else
+        {
+            items.Add(new DiagnosticCheckItem("bt", "Bluetooth Adapter", "No Bluetooth adapter found in /sys/class/bluetooth (USB-C still works).", DiagnosticSeverity.Warning));
+        }
+
+        items.Add(AreBleIntervalsOptimized()
+            ? new DiagnosticCheckItem("ble_latency", "BLE Polling Intervals", "Optimized low-latency BlueZ [LE] intervals configured (67–133 Hz).", DiagnosticSeverity.Ok)
+            : new DiagnosticCheckItem("ble_latency", "BLE Polling Intervals", "Using BlueZ default polling intervals (~18 Hz). Update system rules to tune to 67–133 Hz.", DiagnosticSeverity.Info, "update_rules", "Update System Rules"));
+
+        if (status != null)
+        {
+            items.Add(status.MotionServerRunning
+                ? new DiagnosticCheckItem("dsu", "DSU Motion Server", $"Listening on {status.MotionServerEndpoint} (Cemuhook UDP).", DiagnosticSeverity.Ok)
+                : new DiagnosticCheckItem("dsu", "DSU Motion Server", "Disabled or stopped.", DiagnosticSeverity.Info));
+        }
+
+        var requiredLibs = new (string Soname, string Label, bool Required)[]
+        {
+            ("libhidapi-hidraw.so.0", "HIDAPI", true),
+            ("libusb-1.0.so.0", "libusb 1.0", true),
+            ("libpulse-simple.so.0", "PulseAudio / PipeWire", true),
+            ("libgtk-4.so.1", "GTK4", false),
+            ("libadwaita-1.so.0", "Libadwaita", false)
+        };
+
+        var missingReq = new System.Collections.Generic.List<string>();
+        var presentOpt = new System.Collections.Generic.List<string>();
+        foreach (var (so, label, req) in requiredLibs)
+        {
+            if (NativeLibrary.TryLoad(so, out var h))
+            {
+                NativeLibrary.Free(h);
+                if (!req) presentOpt.Add(label);
+            }
+            else if (req)
+            {
+                missingReq.Add($"{label} ({so})");
+            }
+        }
+
+        if (missingReq.Count == 0)
+        {
+            var optNote = presentOpt.Count > 0 ? $" · Native UI: {string.Join(", ", presentOpt)}" : " · Avalonia/KDE fallback";
+            items.Add(new DiagnosticCheckItem("libs", "Native Runtime Libraries", $"All required libraries loaded{optNote}.", DiagnosticSeverity.Ok));
+        }
+        else
+        {
+            items.Add(new DiagnosticCheckItem("libs", "Native Runtime Libraries", $"Missing: {string.Join(", ", missingReq)}.", DiagnosticSeverity.Error));
+        }
+
+        return items;
     }
 
     public static bool AreBleIntervalsOptimized(string confPath = DefaultBluetoothConfPath)

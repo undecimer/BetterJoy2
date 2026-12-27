@@ -127,12 +127,23 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
     private string _configuredCloseBehavior = "ask";
     private string _lastGyroTargetSig = string.Empty;
 
-    // Logs page widgets
+    // Logs & Doctor page widgets
     private readonly TextBlock _logsTitleText;
+    private readonly TextBox _logSearchBox;
+    private readonly Button _logFilterAllBtn;
+    private readonly Button _logFilterInfoBtn;
+    private readonly Button _logFilterWarnBtn;
     private readonly Button _logsDoctorBtn;
+    private readonly Button _logsClearBtn;
     private readonly Button _logsCopyBtn;
-    private readonly TextBox _logTextBox;
+    private readonly Border _doctorPanel;
+    private readonly TextBlock _doctorSummaryText;
+    private readonly StackPanel _doctorChecksStack;
+    private readonly Button _doctorRecheckBtn;
+    private readonly StackPanel _logsStack;
     private readonly ScrollViewer _logScroller;
+    private string _logLevelFilter = "all";
+    private string _logSearchQuery = string.Empty;
 
     private string _currentPageId = "controllers";
     private bool _loadingConfig;
@@ -293,11 +304,7 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
         headerActions.Children.Add(_pairButton);
 
         _doctorHeaderBtn = CreateBreezeButton(L.T("btn_doctor"));
-        _doctorHeaderBtn.Click += (_, _) =>
-        {
-            SelectPage("logs");
-            _session.RunDoctor();
-        };
+        _doctorHeaderBtn.Click += (_, _) => OpenDoctorView();
         headerActions.Children.Add(_doctorHeaderBtn);
 
         headerRow.Children.Add(headerActions);
@@ -424,7 +431,12 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
 
         _controllersPage = BuildControllersPage(out _connectedTitleText, out _controllerCountText, out _emptyStateCard, out _emptyTitleText, out _emptyDescText, out _controllersStack);
         _settingsPage = BuildSettingsPage(out _settingsOuter);
-        _logsPage = BuildLogsPage(out _logsTitleText, out _logsDoctorBtn, out _logsCopyBtn, out _logTextBox, out _logScroller);
+        _logsPage = BuildLogsPage(
+            out _logsTitleText, out _logSearchBox,
+            out _logFilterAllBtn, out _logFilterInfoBtn, out _logFilterWarnBtn,
+            out _logsDoctorBtn, out _logsClearBtn, out _logsCopyBtn,
+            out _doctorPanel, out _doctorSummaryText, out _doctorChecksStack, out _doctorRecheckBtn,
+            out _logsStack, out _logScroller);
 
         pageHost.Children.Add(_controllersPage);
         pageHost.Children.Add(_settingsPage);
@@ -440,7 +452,8 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
         _refreshTimer.Tick += async (_, _) => await _session.RefreshStatusAsync();
 
         _session.StatusChanged += status => Dispatcher.UIThread.Post(() => RenderStatus(status));
-        _session.LogLineAppended += line => Dispatcher.UIThread.Post(() => AppendLog(line));
+        _session.LogEntryAppended += entry => Dispatcher.UIThread.Post(() => AppendFilteredLogEntry(entry));
+        _session.LogsCleared += () => Dispatcher.UIThread.Post(RebuildLogsView);
         _langChangedHandler = () => Dispatcher.UIThread.Post(ApplyTranslations);
         L.LanguageChanged += _langChangedHandler;
 
@@ -702,7 +715,8 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
         outer.Children.Add(CreateFormSection(L.T("set_group_virtual"),
             CreateCheckRow("UseHidHide", L.T("set_hide_phys"), L.T("set_hide_phys_sub")),
             CreateCheckRow("MotionServer", L.T("set_motion"), L.T("set_motion_sub")),
-            CreateCheckRow("EnableRumble", L.T("set_rumble"), L.T("set_rumble_sub"))));
+            CreateCheckRow("EnableRumble", L.T("set_rumble"), L.T("set_rumble_sub")),
+            CreateCheckRow("AutoDiscoverSwitch2Ble", L.T("set_ble_auto_discover"), L.T("set_ble_auto_discover_sub"))));
 
         outer.Children.Add(CreateFormSection(L.T("set_group_layout"),
             CreateCheckRow("SwapAB", L.T("set_swap_ab"), L.T("set_swap_ab_sub")),
@@ -746,11 +760,7 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
         var updateBtn = CreateBreezeButton(L.T("btn_update_rules"));
         updateBtn.Click += async (_, _) => await TriggerUpdateRulesAsync();
         var docBtn = CreateBreezeButton(L.T("btn_doctor"));
-        docBtn.Click += (_, _) =>
-        {
-            SelectPage("logs");
-            _session.RunDoctor();
-        };
+        docBtn.Click += (_, _) => OpenDoctorView();
         outer.Children.Add(CreateFormSection(L.T("set_group_diag"),
             CreateLabeledRow(L.T("set_udev_rules"), L.T("set_udev_rules_sub"), updateBtn),
             CreateLabeledRow(L.T("set_doctor_title"), L.T("set_doctor_sub"), docBtn)));
@@ -823,10 +833,26 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
         return grid;
     }
 
-    private Control BuildLogsPage(out TextBlock titleText, out Button doctorBtn, out Button copyBtn, out TextBox logBox, out ScrollViewer scroller)
+    private Control BuildLogsPage(
+        out TextBlock titleText,
+        out TextBox searchBox,
+        out Button filterAllBtn,
+        out Button filterInfoBtn,
+        out Button filterWarnBtn,
+        out Button doctorBtn,
+        out Button clearBtn,
+        out Button copyBtn,
+        out Border doctorPanel,
+        out TextBlock summaryText,
+        out StackPanel checksStack,
+        out Button recheckBtn,
+        out StackPanel logsStack,
+        out ScrollViewer scroller)
     {
-        var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
-        var bar = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), Margin = new Thickness(0, 0, 0, 10) };
+        var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,Auto,*") };
+
+        // Top action bar
+        var bar = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto"), Margin = new Thickness(0, 0, 0, 10) };
         titleText = new TextBlock
         {
             Text = L.T("tab_logs"),
@@ -836,11 +862,18 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
             VerticalAlignment = VerticalAlignment.Center
         };
         bar.Children.Add(titleText);
+
         doctorBtn = CreateBreezeButton(L.T("btn_doctor"));
         doctorBtn.Margin = new Thickness(0, 0, 8, 0);
-        doctorBtn.Click += (_, _) => _session.RunDoctor();
+        doctorBtn.Click += (_, _) => OpenDoctorView();
         Grid.SetColumn(doctorBtn, 1);
         bar.Children.Add(doctorBtn);
+
+        clearBtn = CreateBreezeButton(L.T("btn_clear"));
+        clearBtn.Margin = new Thickness(0, 0, 8, 0);
+        clearBtn.Click += (_, _) => _session.ClearLogs();
+        Grid.SetColumn(clearBtn, 2);
+        bar.Children.Add(clearBtn);
 
         copyBtn = CreateBreezeButton(L.T("btn_copy_logs"));
         copyBtn.Click += async (_, _) =>
@@ -850,23 +883,83 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
                 await Clipboard.SetTextAsync(_session.LogsText);
             }
         };
-        Grid.SetColumn(copyBtn, 2);
+        Grid.SetColumn(copyBtn, 3);
         bar.Children.Add(copyBtn);
         grid.Children.Add(bar);
 
-        logBox = new TextBox
+        // Collapsible Kirigami-style Doctor diagnostics card
+        summaryText = new TextBlock
         {
-            IsReadOnly = true,
-            AcceptsReturn = true,
-            TextWrapping = TextWrapping.Wrap,
-            FontFamily = new FontFamily("monospace"),
-            FontSize = 11.5,
+            FontSize = 13,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = Brush(_palette.WindowFg),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        checksStack = new StackPanel { Spacing = 6 };
+        recheckBtn = CreateBreezeButton(L.T("btn_recheck"));
+        recheckBtn.Click += (_, _) => { _session.RunDoctor(); PopulateDoctorPanel(); };
+        var hideDocBtn = CreateBreezeButton("×");
+        hideDocBtn.Click += (_, _) => _doctorPanel.IsVisible = false;
+
+        var docHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), Margin = new Thickness(0, 0, 0, 8) };
+        docHeader.Children.Add(summaryText);
+        Grid.SetColumn(recheckBtn, 1);
+        recheckBtn.Margin = new Thickness(0, 0, 6, 0);
+        docHeader.Children.Add(recheckBtn);
+        Grid.SetColumn(hideDocBtn, 2);
+        docHeader.Children.Add(hideDocBtn);
+
+        doctorPanel = new Border
+        {
+            IsVisible = false,
+            Margin = new Thickness(0, 0, 0, 10),
+            Padding = new Thickness(14),
+            CornerRadius = new CornerRadius(6),
+            Background = Brush(_palette.CardBg),
+            BorderBrush = Brush(_palette.BorderColor),
+            BorderThickness = new Thickness(1),
+            Child = new StackPanel { Spacing = 6, Children = { docHeader, checksStack } }
+        };
+        Grid.SetRow(doctorPanel, 1);
+        grid.Children.Add(doctorPanel);
+
+        // Filter row (search + segmented level pills)
+        var filterRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(0, 0, 0, 8) };
+        searchBox = new TextBox
+        {
+            Watermark = L.T("log_search_placeholder"),
+            FontSize = 12,
             Background = Brush(_palette.ViewBg),
             Foreground = Brush(_palette.WindowFg),
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(10)
+            BorderBrush = Brush(_palette.BorderColor),
+            CornerRadius = new CornerRadius(5),
+            Padding = new Thickness(8, 5)
         };
-        scroller = new ScrollViewer { Content = logBox };
+        var searchRef = searchBox;
+        searchBox.TextChanged += (_, _) =>
+        {
+            _logSearchQuery = searchRef.Text ?? string.Empty;
+            RebuildLogsView();
+        };
+        filterRow.Children.Add(searchBox);
+
+        var pills = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Margin = new Thickness(8, 0, 0, 0) };
+        filterAllBtn = CreateBreezeButton(L.T("log_filter_all"));
+        filterInfoBtn = CreateBreezeButton(L.T("log_filter_info"));
+        filterWarnBtn = CreateBreezeButton(L.T("log_filter_warn"));
+        filterAllBtn.Click += (_, _) => { _logLevelFilter = "all"; UpdateLogFilterButtons(); RebuildLogsView(); };
+        filterInfoBtn.Click += (_, _) => { _logLevelFilter = "info"; UpdateLogFilterButtons(); RebuildLogsView(); };
+        filterWarnBtn.Click += (_, _) => { _logLevelFilter = "warn"; UpdateLogFilterButtons(); RebuildLogsView(); };
+        pills.Children.Add(filterAllBtn);
+        pills.Children.Add(filterInfoBtn);
+        pills.Children.Add(filterWarnBtn);
+        Grid.SetColumn(pills, 1);
+        filterRow.Children.Add(pills);
+        Grid.SetRow(filterRow, 2);
+        grid.Children.Add(filterRow);
+
+        logsStack = new StackPanel { Spacing = 2, Margin = new Thickness(8) };
+        scroller = new ScrollViewer { Content = logsStack };
         var frame = new Border
         {
             CornerRadius = new CornerRadius(6),
@@ -875,7 +968,7 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
             BorderThickness = new Thickness(1),
             Child = scroller
         };
-        Grid.SetRow(frame, 1);
+        Grid.SetRow(frame, 3);
         grid.Children.Add(frame);
         return grid;
     }
@@ -886,12 +979,8 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
         Dispatcher.UIThread.Post(() =>
         {
             _modeBadgeText.Text = _session.ModeLabel;
-            var logs = _session.LogsText;
-            if (!string.IsNullOrEmpty(logs))
-            {
-                _logTextBox.Text = logs;
-                _logScroller.ScrollToEnd();
-            }
+            UpdateLogFilterButtons();
+            RebuildLogsView();
             if (_session.LastStatus != null)
             {
                 RenderStatus(_session.LastStatus);
@@ -932,7 +1021,10 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
 
                 foreach (var (key, cb) in _settingChecks)
                 {
-                    cb.IsChecked = IsTrue(key);
+                    var hasKey = cfg.TryGetValue(key, out _);
+                    cb.IsChecked = hasKey
+                        ? IsTrue(key)
+                        : string.Equals(key, "AutoDiscoverSwitch2Ble", StringComparison.OrdinalIgnoreCase);
                 }
 
                 var lang = cfg.TryGetValue("Language", out var lc) && !string.IsNullOrWhiteSpace(lc) ? lc : "auto";
@@ -996,7 +1088,13 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
             _emptyTitleText.Text = L.T("empty_title");
             _emptyDescText.Text = L.T("empty_desc");
             _logsTitleText.Text = L.T("tab_logs");
+            _logSearchBox.Watermark = L.T("log_search_placeholder");
+            _logFilterAllBtn.Content = L.T("log_filter_all");
+            _logFilterInfoBtn.Content = L.T("log_filter_info");
+            _logFilterWarnBtn.Content = L.T("log_filter_warn");
+            _doctorRecheckBtn.Content = L.T("btn_recheck");
             _logsDoctorBtn.Content = L.T("btn_doctor");
+            _logsClearBtn.Content = L.T("btn_clear");
             _logsCopyBtn.Content = L.T("btn_copy_logs");
 
             var prevStates = _settingChecks.ToDictionary(kv => kv.Key, kv => kv.Value.IsChecked == true);
@@ -1387,11 +1485,129 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
         _session.ShutdownSync(stopRemoteDaemon: ForceQuit);
     }
 
-    private void AppendLog(string line)
+    private void OpenDoctorView()
+    {
+        SelectPage("logs");
+        _session.RunDoctor();
+        PopulateDoctorPanel();
+        _doctorPanel.IsVisible = true;
+    }
+
+    private void PopulateDoctorPanel()
+    {
+        _doctorChecksStack.Children.Clear();
+        var items = _session.GetDiagnostics();
+        var okCount = items.Count(i => i.Severity is BetterJoy.Linux.Setup.DiagnosticSeverity.Ok or BetterJoy.Linux.Setup.DiagnosticSeverity.Info);
+        var issueCount = items.Count - okCount;
+        _doctorSummaryText.Text = issueCount == 0
+            ? L.F("doctor_summary_ok", items.Count)
+            : L.F("doctor_summary_issues", okCount, issueCount);
+
+        foreach (var item in items)
+        {
+            var (badge, hex) = item.Severity switch
+            {
+                BetterJoy.Linux.Setup.DiagnosticSeverity.Ok => ("OK", "#10B981"),
+                BetterJoy.Linux.Setup.DiagnosticSeverity.Info => ("INFO", "#3B82F6"),
+                BetterJoy.Linux.Setup.DiagnosticSeverity.Warning => ("WARN", "#F59E0B"),
+                _ => ("FAIL", "#EF4444")
+            };
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+            var pill = MakePill(
+                new TextBlock { Text = badge, FontSize = 10, FontWeight = FontWeight.Bold, Foreground = new SolidColorBrush(Colors.White) },
+                Color.Parse(hex), Color.Parse(hex));
+            pill.VerticalAlignment = VerticalAlignment.Center;
+            pill.Margin = new Thickness(0, 0, 10, 0);
+            row.Children.Add(pill);
+
+            var info = new StackPanel { Spacing = 1 };
+            info.Children.Add(new TextBlock { Text = item.Title, FontSize = 12, FontWeight = FontWeight.SemiBold, Foreground = Brush(_palette.WindowFg) });
+            info.Children.Add(new TextBlock { Text = item.Detail, FontSize = 11, TextWrapping = TextWrapping.Wrap, Foreground = Brush(_palette.MutedFg) });
+            Grid.SetColumn(info, 1);
+            row.Children.Add(info);
+
+            if (item.FixActionId == "update_rules")
+            {
+                var fix = CreateBreezeButton(L.T("btn_update_rules"));
+                fix.Margin = new Thickness(8, 0, 0, 0);
+                fix.VerticalAlignment = VerticalAlignment.Center;
+                fix.Click += async (_, _) =>
+                {
+                    await TriggerUpdateRulesAsync();
+                    PopulateDoctorPanel();
+                };
+                Grid.SetColumn(fix, 2);
+                row.Children.Add(fix);
+            }
+            _doctorChecksStack.Children.Add(row);
+        }
+    }
+
+    private void UpdateLogFilterButtons()
+    {
+        void StyleBtn(Button b, bool active)
+        {
+            b.Background = active ? Brush(_palette.AccentColor) : Brush(_palette.ButtonBg);
+            b.Foreground = active ? new SolidColorBrush(Colors.White) : Brush(_palette.WindowFg);
+        }
+        StyleBtn(_logFilterAllBtn, _logLevelFilter == "all");
+        StyleBtn(_logFilterInfoBtn, _logLevelFilter == "info");
+        StyleBtn(_logFilterWarnBtn, _logLevelFilter == "warn");
+    }
+
+    private void RebuildLogsView()
     {
         if (_shuttingDown) return;
-        _logTextBox.Text = _session.LogsText;
+        _logsStack.Children.Clear();
+        foreach (var entry in _session.GetLogEntries())
+        {
+            if (MatchesLogFilter(entry))
+            {
+                _logsStack.Children.Add(BuildLogRow(entry));
+            }
+        }
         _logScroller.ScrollToEnd();
+    }
+
+    private void AppendFilteredLogEntry(StructuredLogEntry entry)
+    {
+        if (_shuttingDown || !MatchesLogFilter(entry)) return;
+        _logsStack.Children.Add(BuildLogRow(entry));
+        if (_logsStack.Children.Count > 400)
+        {
+            _logsStack.Children.RemoveAt(0);
+        }
+        _logScroller.ScrollToEnd();
+    }
+
+    private bool MatchesLogFilter(StructuredLogEntry entry)
+    {
+        if (_logLevelFilter == "info" && !string.Equals(entry.Level, "Info", StringComparison.OrdinalIgnoreCase)) return false;
+        if (_logLevelFilter == "warn" &&
+            !string.Equals(entry.Level, "Warning", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(entry.Level, "Error", StringComparison.OrdinalIgnoreCase)) return false;
+        if (!string.IsNullOrWhiteSpace(_logSearchQuery) &&
+            !entry.Formatted.Contains(_logSearchQuery.Trim(), StringComparison.OrdinalIgnoreCase)) return false;
+        return true;
+    }
+
+    private Control BuildLogRow(StructuredLogEntry entry)
+    {
+        var fg = entry.Level.ToLowerInvariant() switch
+        {
+            "warning" or "warn" => new SolidColorBrush(Color.Parse(_palette.IsDark ? "#FCD34D" : "#B45309")),
+            "error" or "fail" => new SolidColorBrush(Color.Parse(_palette.IsDark ? "#FCA5A5" : "#B91C1C")),
+            "debug" => Brush(_palette.MutedFg),
+            _ => Brush(_palette.WindowFg)
+        };
+        return new SelectableTextBlock
+        {
+            Text = entry.Formatted,
+            FontFamily = new FontFamily("monospace"),
+            FontSize = 11.5,
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = fg
+        };
     }
 
     private Button CreateBreezeButton(string content) => new()

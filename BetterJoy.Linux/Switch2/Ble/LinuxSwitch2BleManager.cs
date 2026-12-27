@@ -37,19 +37,40 @@ public sealed class LinuxSwitch2BleManager : IDisposable
     private readonly CancellationTokenSource _cts = new();
 
     private TaskCompletionSource<string?>? _pairWaiter;
+    private volatile bool _autoDiscover;
     private bool _noAdapterLogged;
     private bool _disposed;
 
     public bool AdapterAvailable => _scanner.AdapterAvailable;
     public string? AdapterMac => _scanner.AdapterMac;
+    public bool AutoDiscoverEnabled => _autoDiscover;
+    public bool UsingPassiveMonitor => _scanner.UsingAdvertisementMonitor;
 
-    public LinuxSwitch2BleManager(ILogger? logger, JoyconManager manager, IControllerUiHost uiHost)
+    public LinuxSwitch2BleManager(ILogger? logger, JoyconManager manager, IControllerUiHost uiHost, bool autoDiscover = true)
     {
         _logger = logger;
         _manager = manager;
         _uiHost = uiHost;
+        _autoDiscover = autoDiscover;
         _scanner = new LinuxBleScanner(logger);
         _scanner.Switch2Detected += OnSwitch2Detected;
+    }
+
+    public void SetAutoDiscover(bool enabled)
+    {
+        _autoDiscover = enabled;
+        if (_disposed || !_scanner.AdapterAvailable) return;
+
+        if (enabled)
+        {
+            _logger?.Log("Switch 2 BLE auto-discovery enabled.", LogLevel.Info);
+            _ = Task.Run(() => _scanner.StartBackgroundScanAsync(_cts.Token));
+        }
+        else if (Volatile.Read(ref _pairWaiter) == null)
+        {
+            _logger?.Log("Switch 2 BLE auto-discovery paused (use Pair Switch 2 to connect).", LogLevel.Info);
+            _ = Task.Run(_scanner.StopAllScanningAsync);
+        }
     }
 
     public void Start()
@@ -61,8 +82,15 @@ public sealed class LinuxSwitch2BleManager : IDisposable
             {
                 if (await _scanner.InitializeAsync(_cts.Token))
                 {
-                    _logger?.Log($"Switch 2 BLE scanner active on {_scanner.AdapterPath} ({_scanner.AdapterMac}).", LogLevel.Info);
-                    await _scanner.StartDiscoveryAsync(_cts.Token);
+                    if (_autoDiscover)
+                    {
+                        _logger?.Log($"Switch 2 BLE scanner active on {_scanner.AdapterPath} ({_scanner.AdapterMac}).", LogLevel.Info);
+                        await _scanner.StartBackgroundScanAsync(_cts.Token);
+                    }
+                    else
+                    {
+                        _logger?.Log($"Switch 2 BLE adapter ready on {_scanner.AdapterPath} ({_scanner.AdapterMac}) — auto-discovery disabled.", LogLevel.Info);
+                    }
                     return;
                 }
 
@@ -104,6 +132,10 @@ public sealed class LinuxSwitch2BleManager : IDisposable
         finally
         {
             Interlocked.CompareExchange(ref _pairWaiter, null, tcs);
+            if (!_autoDiscover && !_disposed)
+            {
+                await _scanner.StopAllScanningAsync().ConfigureAwait(false);
+            }
         }
     }
 
@@ -208,7 +240,14 @@ public sealed class LinuxSwitch2BleManager : IDisposable
 
                 if (!_disposed && _scanner.AdapterAvailable)
                 {
-                    await _scanner.StartDiscoveryAsync(ct).ConfigureAwait(false);
+                    if (_autoDiscover || Volatile.Read(ref _pairWaiter) != null)
+                    {
+                        await _scanner.StartBackgroundScanAsync(ct).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await _scanner.StopAllScanningAsync().ConfigureAwait(false);
+                    }
                 }
             }
         }

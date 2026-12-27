@@ -30,16 +30,21 @@ internal sealed class Switch2Manager : IDisposable
     private readonly ConcurrentDictionary<ulong, byte> _connecting = new();
     private readonly SemaphoreSlim _connectGate = new(1, 1);
     private readonly CancellationTokenSource _cts = new();
+    private volatile bool _autoDiscover = true;
+    private TaskCompletionSource<string?>? _pairWaiter;
     private Task? _pairedPollTask;
+    private bool _watcherRunning;
     private bool _disposed;
 
     public static Switch2Manager? Instance => _instance;
+    public bool AutoDiscoverEnabled => _autoDiscover;
 
-    private Switch2Manager(ILogger? logger, JoyconManager manager, IControllerUiHost form)
+    private Switch2Manager(ILogger? logger, JoyconManager manager, IControllerUiHost form, bool autoDiscover)
     {
         _logger = logger;
         _manager = manager;
         _form = form;
+        _autoDiscover = autoDiscover;
 
         _watcher = new BluetoothLEAdvertisementWatcher
         {
@@ -50,11 +55,11 @@ internal sealed class Switch2Manager : IDisposable
         _watcher.Received += OnAdvertisementReceived;
     }
 
-    public static void Start(ILogger? logger, JoyconManager manager, IControllerUiHost form)
+    public static void Start(ILogger? logger, JoyconManager manager, IControllerUiHost form, bool autoDiscover = true)
     {
         try
         {
-            _instance = new Switch2Manager(logger, manager, form);
+            _instance = new Switch2Manager(logger, manager, form, autoDiscover);
             _instance.StartInternal();
         }
         catch (Exception e)
@@ -70,30 +75,111 @@ internal sealed class Switch2Manager : IDisposable
         _instance = null;
     }
 
+    public void SetAutoDiscover(bool enabled)
+    {
+        _autoDiscover = enabled;
+        if (_disposed) return;
+
+        if (enabled)
+        {
+            EnsureWatcherStarted();
+            _ = Task.Run(async () =>
+            {
+                try { await ScanPairedDevicesAsync(_cts.Token); } catch { }
+            });
+            _logger?.Log("Switch 2 BLE auto-discovery enabled.");
+        }
+        else if (Volatile.Read(ref _pairWaiter) == null)
+        {
+            StopWatcherSafe();
+            _logger?.Log("Switch 2 BLE auto-discovery paused (use Pair Switch 2 to connect).");
+        }
+    }
+
+    public async Task<string?> PairAsync(TimeSpan timeout, CancellationToken ct = default)
+    {
+        if (_disposed) return null;
+
+        EnsureWatcherStarted();
+        _ = Task.Run(async () =>
+        {
+            try { await ScanPairedDevicesAsync(_cts.Token); } catch { }
+        });
+
+        var tcs = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Volatile.Write(ref _pairWaiter, tcs);
+        try
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            linked.CancelAfter(timeout);
+            await using (linked.Token.Register(() => tcs.TrySetResult(null)))
+            {
+                return await tcs.Task.ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref _pairWaiter, null, tcs);
+            if (!_autoDiscover && !_disposed)
+            {
+                StopWatcherSafe();
+            }
+        }
+    }
+
+    private void EnsureWatcherStarted()
+    {
+        if (_watcherRunning || _disposed) return;
+        try
+        {
+            _watcher.Start();
+            _watcherRunning = true;
+        }
+        catch (Exception e)
+        {
+            _logger?.Log($"Switch 2 BLE watcher start failed: {e.Message}", LogLevel.Debug);
+        }
+    }
+
+    private void StopWatcherSafe()
+    {
+        if (!_watcherRunning) return;
+        _watcherRunning = false;
+        try { _watcher.Stop(); } catch { }
+    }
+
     private void StartInternal()
     {
-        _watcher.Start();
+        if (_autoDiscover)
+        {
+            EnsureWatcherStarted();
+        }
 
-        // Poll already-paired devices every few seconds.
+        // Poll already-paired devices every few seconds while auto-discovery or manual pairing is active.
         _pairedPollTask = Task.Run(async () =>
         {
             while (!_cts.IsCancellationRequested)
             {
-                try
+                if (_autoDiscover || Volatile.Read(ref _pairWaiter) != null)
                 {
-                    await ScanPairedDevicesAsync(_cts.Token);
-                }
-                catch (OperationCanceledException) { }
-                catch (Exception e)
-                {
-                    _logger?.Log($"Switch 2 paired scan error: {e.Message}", LogLevel.Debug);
+                    try
+                    {
+                        await ScanPairedDevicesAsync(_cts.Token);
+                    }
+                    catch (OperationCanceledException) { }
+                    catch (Exception e)
+                    {
+                        _logger?.Log($"Switch 2 paired scan error: {e.Message}", LogLevel.Debug);
+                    }
                 }
 
                 await Task.Delay(5000, _cts.Token);
             }
         }, _cts.Token);
 
-        _logger?.Log("Switch 2 controller support enabled (BLE watcher + USB hotplug).");
+        _logger?.Log(_autoDiscover
+            ? "Switch 2 controller support enabled (BLE watcher + USB hotplug)."
+            : "Switch 2 controller support enabled (USB hotplug; BLE auto-discovery paused).");
     }
 
     // ------------------------------------------------------------------
@@ -280,6 +366,7 @@ internal sealed class Switch2Manager : IDisposable
 
                 if (_manager.RegisterController(controller))
                 {
+                    Volatile.Read(ref _pairWaiter)?.TrySetResult($"{controller.GetControllerName()} ({address:X12})");
                     return;
                 }
 

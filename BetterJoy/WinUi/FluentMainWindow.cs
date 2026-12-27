@@ -17,6 +17,7 @@ using System.Windows.Media.Imaging;
 using BetterJoy.Config;
 using BetterJoy.Controller;
 using BetterJoy.Controller.Mapping;
+using BetterJoy.Controller.Switch2;
 using BetterJoy.Forms;
 using BetterJoy.Hardware.SubCommand;
 using BetterJoy.Localization;
@@ -68,11 +69,13 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
     private readonly StringBuilder _logBuffer = new();
     private readonly WinForms.NotifyIcon _notifyIcon;
     private WinForms.ToolStripItem? _trayShowItem;
+    private WinForms.ToolStripItem? _trayPairItem;
     private WinForms.ToolStripItem? _trayQuitItem;
 
     // Header & chrome
     private readonly WpfTextBlock _defaultOutputLabel;
     private readonly ComboBox _globalOutputCombo;
+    private readonly Wpf.Ui.Controls.Button _pairButton;
     private readonly InfoBar _driverInfoBar;
     private readonly List<(string Id, WpfButton Button)> _tabButtons = [];
 
@@ -89,10 +92,14 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
     private readonly WpfTextBlock _controllerCountText;
     private readonly Card _emptyStateCard;
     private readonly StackPanel _controllersStack;
+    private readonly Wpf.Ui.Controls.TextBox _logSearchBox;
+    private readonly ComboBox _logLevelCombo;
     private readonly WpfButton _copyLogsBtn;
     private readonly WpfButton _clearLogsBtn;
-    private readonly WpfTextBox _logTextBox;
+    private readonly StackPanel _logsStack;
     private readonly ScrollViewer _logScroller;
+    private readonly List<(string Level, string Text)> _logEntries = [];
+    private bool _pairing;
 
     private bool _started;
     private bool _loadingConfig;
@@ -177,6 +184,15 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
         PopulateGlobalOutputComboItems();
         _globalOutputCombo.SelectionChanged += async (_, _) => await OnGlobalOutputChangedAsync();
         outputRow.Children.Add(_globalOutputCombo);
+        _pairButton = new Wpf.Ui.Controls.Button
+        {
+            Content = L.T("btn_pair"),
+            Appearance = ControlAppearance.Primary,
+            Margin = new Thickness(8, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        _pairButton.Click += async (_, _) => await TriggerPairSwitch2Async();
+        outputRow.Children.Add(_pairButton);
         Grid.SetColumn(outputRow, 1);
         navBar.Children.Add(outputRow);
         Grid.SetRow(navBar, 1);
@@ -200,7 +216,7 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
         _controllersPage = BuildControllersPage(out _connectedHeaderText, out _emptyTitleText, out _emptyDescText, out _controllerCountText, out _emptyStateCard, out _controllersStack);
         _settingsPage = new ContentControl { Content = BuildSettingsPage() };
         _toolsPage = new ContentControl { Content = BuildToolsPage() };
-        _logsPage = BuildLogsPage(out _copyLogsBtn, out _clearLogsBtn, out _logTextBox, out _logScroller);
+        _logsPage = BuildLogsPage(out _logSearchBox, out _logLevelCombo, out _copyLogsBtn, out _clearLogsBtn, out _logsStack, out _logScroller);
 
         host.Children.Add(_controllersPage);
         host.Children.Add(_settingsPage);
@@ -276,14 +292,17 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
 
         _defaultOutputLabel.Text = L.T("label_default_output") + ":";
         PopulateGlobalOutputComboItems();
+        _pairButton.Content = _pairing ? L.T("btn_pair_scanning") : L.T("btn_pair");
 
         _connectedHeaderText.Text = L.T("label_connected");
         _emptyTitleText.Text = L.T("empty_title");
         _emptyDescText.Text = L.T("empty_desc");
+        _logSearchBox.PlaceholderText = L.T("log_search_placeholder");
         _copyLogsBtn.Content = L.T("btn_copy_logs");
         _clearLogsBtn.Content = L.T("btn_clear");
 
         if (_trayShowItem != null) _trayShowItem.Text = L.T("tray_show");
+        if (_trayPairItem != null) _trayPairItem.Text = L.T("tray_pair");
         if (_trayQuitItem != null) _trayQuitItem.Text = L.T("tray_quit");
 
         _settingsPage.Content = BuildSettingsPage();
@@ -295,6 +314,11 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
     {
         var menu = new WinForms.ContextMenuStrip();
         _trayShowItem = menu.Items.Add(L.T("tray_show"), null, (_, _) => ShowFromTray());
+        _trayPairItem = menu.Items.Add(L.T("tray_pair"), null, (_, _) =>
+        {
+            ShowFromTray();
+            _ = Dispatcher.BeginInvoke(async () => await TriggerPairSwitch2Async());
+        });
         _trayQuitItem = menu.Items.Add(L.T("tray_quit"), null, (_, _) =>
         {
             _forceQuit = true;
@@ -520,6 +544,24 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
     {
         var stack = new StackPanel();
 
+        // System Health (Doctor) live status card section
+        var healthHeader = new Grid { Margin = new Thickness(2, 0, 2, 8) };
+        healthHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        healthHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var healthTitle = new StackPanel();
+        healthTitle.Children.Add(new WpfTextBlock { Text = L.T("win_doctor_title"), FontSize = 15, FontWeight = FontWeights.SemiBold });
+        healthTitle.Children.Add(new WpfTextBlock { Text = L.T("win_doctor_sub"), FontSize = 11.5, Opacity = 0.72 });
+        healthHeader.Children.Add(healthTitle);
+        var recheckBtn = new Wpf.Ui.Controls.Button { Content = L.T("btn_recheck"), VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(recheckBtn, 1);
+        healthHeader.Children.Add(recheckBtn);
+        stack.Children.Add(healthHeader);
+
+        var healthStack = new StackPanel { Margin = new Thickness(0, 0, 0, 14) };
+        recheckBtn.Click += async (_, _) => await PopulateWindowsDoctorAsync(healthStack);
+        stack.Children.Add(healthStack);
+        _ = PopulateWindowsDoctorAsync(healthStack);
+
         var reassignBtn = new Wpf.Ui.Controls.Button { Content = L.T("btn_open_remapper") };
         reassignBtn.Click += (_, _) =>
         {
@@ -552,37 +594,157 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
         return new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     }
 
-    private FrameworkElement BuildLogsPage(out WpfButton copyBtn, out WpfButton clearBtn, out WpfTextBox logBox, out ScrollViewer scroller)
+    private async Task PopulateWindowsDoctorAsync(StackPanel target)
+    {
+        var viiperUp = await Task.Run(async () =>
+        {
+            try
+            {
+                using var tcp = new TcpClient();
+                using var cts = new CancellationTokenSource(400);
+                await tcp.ConnectAsync("127.0.0.1", 3242, cts.Token).ConfigureAwait(false);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        });
+
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            target.Children.Clear();
+            target.Children.Add(MakeDoctorRow(
+                "ViGEmBus Driver",
+                Program.EmClient != null ? "Connected — Xbox 360 and DualShock 4 emulation ready." : "Not detected — install ViGEmBus below and reboot.",
+                Program.EmClient != null ? "OK" : "WARN",
+                Program.EmClient != null ? Color.FromRgb(16, 185, 129) : Color.FromRgb(245, 158, 11)));
+
+            target.Children.Add(MakeDoctorRow(
+                "VIIPER Service (:3242)",
+                viiperUp ? "Online — native Switch Pro and DualSense output ready." : "Offline — required only for native Switch Pro / DualSense modes.",
+                viiperUp ? "OK" : "INFO",
+                viiperUp ? Color.FromRgb(16, 185, 129) : Color.FromRgb(59, 130, 246)));
+
+            var dsuRunning = Program.Server?.Running ?? false;
+            target.Children.Add(MakeDoctorRow(
+                "DSU Motion Server",
+                dsuRunning ? $"Listening on {Program.Config.IP}:{Program.Config.Port}." : "Stopped or disabled in settings.",
+                dsuRunning ? "OK" : "INFO",
+                dsuRunning ? Color.FromRgb(16, 185, 129) : Color.FromRgb(59, 130, 246)));
+
+            var bleActive = Switch2Manager.Instance != null;
+            var autoOn = Switch2Manager.Instance?.AutoDiscoverEnabled ?? Program.Config.AutoDiscoverSwitch2Ble;
+            target.Children.Add(MakeDoctorRow(
+                "Switch 2 BLE Scanner",
+                !bleActive ? "Unavailable (no Bluetooth LE adapter detected)."
+                    : (autoOn ? "Auto-discovery active (0x0553 manufacturer filter)." : "Paused — use Pair Switch 2 button when needed."),
+                bleActive ? "OK" : "WARN",
+                bleActive ? Color.FromRgb(16, 185, 129) : Color.FromRgb(245, 158, 11)));
+        });
+    }
+
+    private static CardControl MakeDoctorRow(string title, string detail, string badgeText, Color badgeColor)
+    {
+        var badge = new Border
+        {
+            CornerRadius = new CornerRadius(999),
+            Padding = new Thickness(9, 2, 9, 2),
+            Background = new SolidColorBrush(badgeColor),
+            Child = new WpfTextBlock
+            {
+                Text = badgeText,
+                FontSize = 10.5,
+                FontWeight = FontWeights.Bold,
+                Foreground = Brushes.White
+            }
+        };
+        return MakeCardRow(title, detail, badge);
+    }
+
+    private async Task TriggerPairSwitch2Async()
+    {
+        if (_pairing) return;
+        var mgr = Switch2Manager.Instance;
+        if (mgr == null)
+        {
+            AppendLog("Switch 2 BLE adapter unavailable.");
+            return;
+        }
+
+        _pairing = true;
+        _pairButton.IsEnabled = false;
+        _pairButton.Content = L.T("btn_pair_scanning");
+        try
+        {
+            var paired = await mgr.PairAsync(TimeSpan.FromSeconds(15));
+            AppendLog(string.IsNullOrEmpty(paired) ? L.T("toast_no_pair") : L.F("toast_paired", paired));
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"BLE pairing error: {ex.Message}");
+        }
+        finally
+        {
+            _pairing = false;
+            _pairButton.IsEnabled = true;
+            _pairButton.Content = L.T("btn_pair");
+        }
+    }
+
+    private FrameworkElement BuildLogsPage(
+        out Wpf.Ui.Controls.TextBox searchBox,
+        out ComboBox levelCombo,
+        out WpfButton copyBtn,
+        out WpfButton clearBtn,
+        out StackPanel logsStack,
+        out ScrollViewer scroller)
     {
         var grid = new Grid();
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-        var bar = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 0, 0, 8) };
-        copyBtn = new Wpf.Ui.Controls.Button { Content = L.T("btn_copy_logs"), Margin = new Thickness(0, 0, 8, 0) };
+        var bar = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        searchBox = new Wpf.Ui.Controls.TextBox
+        {
+            PlaceholderText = L.T("log_search_placeholder"),
+            Margin = new Thickness(0, 0, 8, 0)
+        };
+        searchBox.TextChanged += (_, _) => RebuildLogsView();
+        bar.Children.Add(searchBox);
+
+        levelCombo = new ComboBox { Width = 165, Margin = new Thickness(0, 0, 8, 0) };
+        levelCombo.Items.Add(new ComboBoxItem { Content = L.T("log_filter_all"), Tag = "all" });
+        levelCombo.Items.Add(new ComboBoxItem { Content = L.T("log_filter_info"), Tag = "info" });
+        levelCombo.Items.Add(new ComboBoxItem { Content = L.T("log_filter_warn"), Tag = "warn" });
+        levelCombo.SelectedIndex = 0;
+        levelCombo.SelectionChanged += (_, _) => RebuildLogsView();
+        Grid.SetColumn(levelCombo, 1);
+        bar.Children.Add(levelCombo);
+
+        copyBtn = new Wpf.Ui.Controls.Button { Content = L.T("btn_copy_logs"), Appearance = ControlAppearance.Primary, Margin = new Thickness(0, 0, 8, 0) };
         copyBtn.Click += (_, _) => Clipboard.SetText(_logBuffer.ToString());
+        Grid.SetColumn(copyBtn, 2);
+        bar.Children.Add(copyBtn);
+
         clearBtn = new Wpf.Ui.Controls.Button { Content = L.T("btn_clear") };
         clearBtn.Click += (_, _) =>
         {
             _logBuffer.Clear();
-            _logTextBox.Text = string.Empty;
+            _logEntries.Clear();
+            _logsStack.Children.Clear();
         };
-        bar.Children.Add(copyBtn);
+        Grid.SetColumn(clearBtn, 3);
         bar.Children.Add(clearBtn);
         grid.Children.Add(bar);
 
-        logBox = new WpfTextBox
-        {
-            IsReadOnly = true,
-            AcceptsReturn = true,
-            TextWrapping = TextWrapping.Wrap,
-            FontFamily = new FontFamily("Cascadia Mono, Consolas, Courier New"),
-            FontSize = 12,
-            Padding = new Thickness(10),
-            BorderThickness = new Thickness(0),
-            Background = Brushes.Transparent
-        };
-        scroller = new ScrollViewer { Content = logBox, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        logsStack = new StackPanel { Margin = new Thickness(8, 6, 8, 6) };
+        scroller = new ScrollViewer { Content = logsStack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var card = new Card { Content = scroller, Padding = new Thickness(4) };
         Grid.SetRow(card, 1);
         grid.Children.Add(card);
@@ -1107,18 +1269,70 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
     private void OnMessageLogged(string message, LogLevel level, Exception? e)
     {
         if (level == LogLevel.Debug) return;
-        AppendLog(e == null ? message : $"{message} {e.Message}");
+        AppendLog(e == null ? message : $"{message} {e.Message}", level.ToString());
     }
 
-    private void AppendLog(string line)
+    private void AppendLog(string line, string level = "Info")
     {
         _ = Dispatcher.BeginInvoke(() =>
         {
-            _logBuffer.AppendLine(line);
+            var formatted = $"{DateTime.Now:HH:mm:ss} [{level}] {line}";
+            _logBuffer.AppendLine(formatted);
             if (_logBuffer.Length > 24000) _logBuffer.Remove(0, 8000);
-            _logTextBox.Text = _logBuffer.ToString();
-            _logScroller.ScrollToEnd();
+            _logEntries.Add((level, formatted));
+            if (_logEntries.Count > 500) _logEntries.RemoveAt(0);
+            if (MatchesLogFilter(level, formatted))
+            {
+                _logsStack.Children.Add(MakeLogLineElement(level, formatted));
+                if (_logsStack.Children.Count > 400) _logsStack.Children.RemoveAt(0);
+                _logScroller.ScrollToEnd();
+            }
         });
+    }
+
+    private void RebuildLogsView()
+    {
+        _logsStack.Children.Clear();
+        foreach (var (level, text) in _logEntries)
+        {
+            if (MatchesLogFilter(level, text))
+            {
+                _logsStack.Children.Add(MakeLogLineElement(level, text));
+            }
+        }
+        _logScroller.ScrollToEnd();
+    }
+
+    private bool MatchesLogFilter(string level, string text)
+    {
+        var filterTag = (_logLevelCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "all";
+        if (filterTag == "info" && !string.Equals(level, "Info", StringComparison.OrdinalIgnoreCase)) return false;
+        if (filterTag == "warn" &&
+            !string.Equals(level, "Warning", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(level, "Error", StringComparison.OrdinalIgnoreCase)) return false;
+        var q = (_logSearchBox.Text ?? string.Empty).Trim();
+        if (!string.IsNullOrEmpty(q) && !text.Contains(q, StringComparison.OrdinalIgnoreCase)) return false;
+        return true;
+    }
+
+    private static WpfTextBlock MakeLogLineElement(string level, string text)
+    {
+        Brush? brush = level.ToLowerInvariant() switch
+        {
+            "warning" or "warn" => new SolidColorBrush(Color.FromRgb(245, 158, 11)),
+            "error" or "fail" => new SolidColorBrush(Color.FromRgb(239, 68, 68)),
+            _ => null
+        };
+        var tb = new WpfTextBlock
+        {
+            Text = text,
+            FontFamily = new FontFamily("Cascadia Mono, Consolas, Courier New"),
+            FontSize = 11.5,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 1, 0, 1)
+        };
+        if (brush != null) tb.Foreground = brush;
+        return tb;
     }
 
     private BitmapSource? LoadControllerIcon(IControllerDevice l, IControllerDevice? r)
@@ -1174,6 +1388,7 @@ internal sealed class FluentMainWindow : FluentWindow, IControllerUiHost
         "EnablePro2UsbMic" => L.T("set_pro2_mic_sub"),
         "AutoSwitchPro2UsbMic" => L.T("set_auto_mic_sub"),
         "MotionServer" => L.T("set_motion_sub"),
+        "AutoDiscoverSwitch2Ble" => L.T("set_ble_auto_discover_sub"),
         "UseHIDHide" => "Hide physical Switch controllers via HidHide",
         "EnableRumble" => L.T("set_rumble_sub"),
         "SwapAB" => L.T("set_swap_ab_sub"),

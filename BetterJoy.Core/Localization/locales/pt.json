@@ -139,5 +139,17 @@
   "proton_banner_body": "Jogos apenas XInput podem ignorar o modo {0} enquanto PROTON_ENABLE_WAYLAND=1 estiver ativo. Muda para Xbox 360 se os comandos não forem detetados.",
   "btn_switch_x360": "Mudar para Xbox 360",
   "btn_dismiss": "Dispensar",
-  "toast_switched_x360": "Saída virtual alterada para Xbox 360"
+  "toast_switched_x360": "Saída virtual alterada para Xbox 360",
+  "set_ble_auto_discover": "Deteção auto Switch 2 (BLE)",
+  "set_ble_auto_discover_sub": "Reconectar e emparelhar automaticamente comandos Switch 2 próximos via Bluetooth LE",
+  "doctor_title": "Diagnóstico do sistema",
+  "doctor_summary_ok": "Todas as {0} verificações passaram",
+  "doctor_summary_issues": "{0} aprovadas · {1} requerem atenção",
+  "btn_recheck": "Verificar de novo",
+  "log_search_placeholder": "Filtrar registos...",
+  "log_filter_all": "Tudo",
+  "log_filter_info": "Info",
+  "log_filter_warn": "Avisos e erros",
+  "win_doctor_title": "Estado do sistema (Doctor)",
+  "win_doctor_sub": "Diagnóstico em direto de drivers, Bluetooth e servidor DSU"
 }

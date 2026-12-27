@@ -139,5 +139,17 @@
   "proton_banner_body": "启用 PROTON_ENABLE_WAYLAND=1 时，仅支持 XInput 的游戏可能会忽略 {0} 模式。如无法识别输入，请切换为 Xbox 360 模式。",
   "btn_switch_x360": "切换为 Xbox 360",
   "btn_dismiss": "忽略",
-  "toast_switched_x360": "已将虚拟输出切换为 Xbox 360"
+  "toast_switched_x360": "已将虚拟输出切换为 Xbox 360",
+  "set_ble_auto_discover": "自动发现 Switch 2 (BLE)",
+  "set_ble_auto_discover_sub": "通过低功耗蓝牙自动重连并配对附近的 Switch 2 手柄",
+  "doctor_title": "系统诊断",
+  "doctor_summary_ok": "全部 {0} 项检查通过",
+  "doctor_summary_issues": "{0} 项通过 · {1} 项需关注",
+  "btn_recheck": "重新检查",
+  "log_search_placeholder": "筛选日志...",
+  "log_filter_all": "全部",
+  "log_filter_info": "信息",
+  "log_filter_warn": "警告与错误",
+  "win_doctor_title": "系统健康状态 (Doctor)",
+  "win_doctor_sub": "驱动、蓝牙与体感服务器实时诊断"
 }

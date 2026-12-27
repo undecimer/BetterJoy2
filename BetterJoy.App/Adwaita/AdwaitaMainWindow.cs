@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Threading.Tasks;
 using BetterJoy.Controller.Mapping;
 using BetterJoy.Linux;
+using BetterJoy.Linux.Setup;
 using BetterJoy.Localization;
 using BetterJoy.Platform;
 
@@ -119,15 +120,28 @@ internal sealed class AdwaitaMainWindow
 
     // Logs page widgets
     private readonly Gtk.Label _logsTitleLabel;
+    private readonly Gtk.SearchEntry _logSearchEntry;
+    private readonly Gtk.ToggleButton _logFilterAllBtn;
+    private readonly Gtk.ToggleButton _logFilterInfoBtn;
+    private readonly Gtk.ToggleButton _logFilterWarnBtn;
     private readonly Gtk.Button _logsDoctorBtn;
+    private readonly Gtk.Button _logsClearBtn;
     private readonly Gtk.Button _logsCopyBtn;
     private readonly Gtk.TextView _logTextView;
     private readonly Gtk.TextBuffer _logBuffer;
     private readonly Gtk.ScrolledWindow _logScrolled;
+    private Gtk.TextTag? _tagTs;
+    private Gtk.TextTag? _tagInfo;
+    private Gtk.TextTag? _tagWarn;
+    private Gtk.TextTag? _tagErr;
+    private Gtk.TextTag? _tagDbg;
+    private string _logLevelFilter = "all";
+    private string _logSearchQuery = string.Empty;
 
     private readonly Dictionary<string, Gdk.Texture?> _iconCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Action<EngineStatusSnapshot> _statusHandler;
-    private readonly Action<string> _logHandler;
+    private readonly Action<StructuredLogEntry> _logEntryHandler;
+    private readonly Action _logsClearedHandler;
     private readonly Action _langChangedHandler;
 
     private uint _refreshTimerId;
@@ -260,7 +274,9 @@ internal sealed class AdwaitaMainWindow
             out _diagGroup, out _rulesActionRow, out _rulesUpdateBtn,
             out _doctorActionRow, out _doctorSettingsBtn);
         var logsPage = BuildLogsPage(
-            out _logsTitleLabel, out _logsDoctorBtn, out _logsCopyBtn,
+            out _logsTitleLabel, out _logSearchEntry,
+            out _logFilterAllBtn, out _logFilterInfoBtn, out _logFilterWarnBtn,
+            out _logsDoctorBtn, out _logsClearBtn, out _logsCopyBtn,
             out _logTextView, out _logBuffer, out _logScrolled);
 
         _controllersStackPage = _viewStack.AddTitledWithIcon(controllersPage, "controllers", L.T("tab_controllers"), "input-gaming-symbolic");
@@ -272,10 +288,12 @@ internal sealed class AdwaitaMainWindow
         _window.SetContent(_toastOverlay);
 
         _statusHandler = status => PostToMain(() => RenderStatus(status));
-        _logHandler = line => PostToMain(() => AppendLogLine(line));
+        _logEntryHandler = entry => PostToMain(() => AppendFilteredLogEntry(entry));
+        _logsClearedHandler = () => PostToMain(RebuildLogBuffer);
         _langChangedHandler = () => PostToMain(ApplyTranslations);
         _session.StatusChanged += _statusHandler;
-        _session.LogLineAppended += _logHandler;
+        _session.LogEntryAppended += _logEntryHandler;
+        _session.LogsCleared += _logsClearedHandler;
         L.LanguageChanged += _langChangedHandler;
 
         _window.OnCloseRequest += (_, _) => HandleCloseRequest();
@@ -412,19 +430,15 @@ internal sealed class AdwaitaMainWindow
         }
 
         _session.StatusChanged -= _statusHandler;
-        _session.LogLineAppended -= _logHandler;
+        _session.LogEntryAppended -= _logEntryHandler;
+        _session.LogsCleared -= _logsClearedHandler;
         L.LanguageChanged -= _langChangedHandler;
     }
 
     private void RegisterAppActions()
     {
         var doctorAction = Gio.SimpleAction.New("doctor", null);
-        doctorAction.OnActivate += (_, _) =>
-        {
-            _viewStack.SetVisibleChildName("logs");
-            _session.RunDoctor();
-            ShowToast(L.T("toast_doctor_done"));
-        };
+        doctorAction.OnActivate += (_, _) => ShowDoctorDialog();
         _app.AddAction(doctorAction);
 
         var rulesAction = Gio.SimpleAction.New("update-rules", null);
@@ -567,6 +581,7 @@ internal sealed class AdwaitaMainWindow
         virtualGroup.Add(CreateSwitchRow("UseHidHide", "set_hide_phys", "set_hide_phys_sub"));
         virtualGroup.Add(CreateSwitchRow("MotionServer", "set_motion", "set_motion_sub"));
         virtualGroup.Add(CreateSwitchRow("EnableRumble", "set_rumble", "set_rumble_sub"));
+        virtualGroup.Add(CreateSwitchRow("AutoDiscoverSwitch2Ble", "set_ble_auto_discover", "set_ble_auto_discover_sub"));
         page.Add(virtualGroup);
 
         layoutGroup = Adw.PreferencesGroup.New();
@@ -637,12 +652,7 @@ internal sealed class AdwaitaMainWindow
         doctorActionRow.SetSubtitle(L.T("set_doctor_sub"));
         doctorSettingsBtn = Gtk.Button.NewWithLabel(L.T("btn_doctor"));
         doctorSettingsBtn.SetValign(Gtk.Align.Center);
-        doctorSettingsBtn.OnClicked += (_, _) =>
-        {
-            _viewStack.SetVisibleChildName("logs");
-            _session.RunDoctor();
-            ShowToast(L.T("toast_doctor_done"));
-        };
+        doctorSettingsBtn.OnClicked += (_, _) => ShowDoctorDialog();
         doctorActionRow.AddSuffix(doctorSettingsBtn);
         diagGroup.Add(doctorActionRow);
 
@@ -667,7 +677,12 @@ internal sealed class AdwaitaMainWindow
 
     private Gtk.Widget BuildLogsPage(
         out Gtk.Label titleLabel,
+        out Gtk.SearchEntry searchEntry,
+        out Gtk.ToggleButton filterAllBtn,
+        out Gtk.ToggleButton filterInfoBtn,
+        out Gtk.ToggleButton filterWarnBtn,
         out Gtk.Button doctorBtn,
+        out Gtk.Button clearBtn,
         out Gtk.Button copyBtn,
         out Gtk.TextView textView,
         out Gtk.TextBuffer buffer,
@@ -687,14 +702,15 @@ internal sealed class AdwaitaMainWindow
         headerRow.Append(titleLabel);
 
         doctorBtn = Gtk.Button.NewWithLabel(L.T("btn_doctor"));
-        doctorBtn.OnClicked += (_, _) =>
-        {
-            _session.RunDoctor();
-            ShowToast(L.T("toast_doctor_done"));
-        };
+        doctorBtn.OnClicked += (_, _) => ShowDoctorDialog();
         headerRow.Append(doctorBtn);
 
+        clearBtn = Gtk.Button.NewWithLabel(L.T("btn_clear"));
+        clearBtn.OnClicked += (_, _) => _session.ClearLogs();
+        headerRow.Append(clearBtn);
+
         copyBtn = Gtk.Button.NewWithLabel(L.T("btn_copy_logs"));
+        copyBtn.AddCssClass("suggested-action");
         copyBtn.OnClicked += (_, _) =>
         {
             var clipboard = Gdk.Display.GetDefault()?.GetClipboard();
@@ -704,7 +720,58 @@ internal sealed class AdwaitaMainWindow
         headerRow.Append(copyBtn);
         box.Append(headerRow);
 
-        buffer = Gtk.TextBuffer.New(null);
+        var filterRow = Gtk.Box.New(Gtk.Orientation.Horizontal, 8);
+        searchEntry = Gtk.SearchEntry.New();
+        searchEntry.SetPlaceholderText(L.T("log_search_placeholder"));
+        searchEntry.SetHexpand(true);
+        var searchRef = searchEntry;
+        searchEntry.OnSearchChanged += (_, _) =>
+        {
+            _logSearchQuery = searchRef.GetText() ?? string.Empty;
+            RebuildLogBuffer();
+        };
+        filterRow.Append(searchEntry);
+
+        var segBox = Gtk.Box.New(Gtk.Orientation.Horizontal, 0);
+        segBox.AddCssClass("linked");
+        filterAllBtn = Gtk.ToggleButton.NewWithLabel(L.T("log_filter_all"));
+        filterAllBtn.SetActive(true);
+        filterInfoBtn = Gtk.ToggleButton.NewWithLabel(L.T("log_filter_info"));
+        filterInfoBtn.SetGroup(filterAllBtn);
+        filterWarnBtn = Gtk.ToggleButton.NewWithLabel(L.T("log_filter_warn"));
+        filterWarnBtn.SetGroup(filterAllBtn);
+
+        var allRef = filterAllBtn;
+        var infoRef = filterInfoBtn;
+        var warnRef = filterWarnBtn;
+        allRef.OnToggled += (_, _) => { if (allRef.GetActive()) { _logLevelFilter = "all"; RebuildLogBuffer(); } };
+        infoRef.OnToggled += (_, _) => { if (infoRef.GetActive()) { _logLevelFilter = "info"; RebuildLogBuffer(); } };
+        warnRef.OnToggled += (_, _) => { if (warnRef.GetActive()) { _logLevelFilter = "warn"; RebuildLogBuffer(); } };
+
+        segBox.Append(filterAllBtn);
+        segBox.Append(filterInfoBtn);
+        segBox.Append(filterWarnBtn);
+        filterRow.Append(segBox);
+        box.Append(filterRow);
+
+        var tagTable = Gtk.TextTagTable.New();
+        _tagTs = Gtk.TextTag.New("log-ts");
+        _tagTs.Foreground = "#7f8c9f";
+        tagTable.Add(_tagTs);
+        _tagInfo = Gtk.TextTag.New("log-info");
+        _tagInfo.Foreground = "#3584e4";
+        tagTable.Add(_tagInfo);
+        _tagWarn = Gtk.TextTag.New("log-warn");
+        _tagWarn.Foreground = "#e5a50a";
+        tagTable.Add(_tagWarn);
+        _tagErr = Gtk.TextTag.New("log-err");
+        _tagErr.Foreground = "#e01b24";
+        tagTable.Add(_tagErr);
+        _tagDbg = Gtk.TextTag.New("log-dbg");
+        _tagDbg.Foreground = "#8b949e";
+        tagTable.Add(_tagDbg);
+        buffer = Gtk.TextBuffer.New(tagTable);
+
         textView = Gtk.TextView.NewWithBuffer(buffer);
         textView.SetEditable(false);
         textView.SetCursorVisible(false);
@@ -733,12 +800,7 @@ internal sealed class AdwaitaMainWindow
         PostToMain(() =>
         {
             if (_shuttingDown) return;
-            var logs = _session.LogsText;
-            if (!string.IsNullOrEmpty(logs))
-            {
-                _logBuffer.SetText(logs, -1);
-                ScrollLogsToEnd();
-            }
+            RebuildLogBuffer();
 
             if (_session.LastStatus != null)
             {
@@ -796,7 +858,10 @@ internal sealed class AdwaitaMainWindow
 
                 foreach (var (key, entry) in _switchRows)
                 {
-                    entry.Row.SetActive(IsTrue(key));
+                    var isSet = cfg.TryGetValue(key, out _);
+                    entry.Row.SetActive(isSet
+                        ? IsTrue(key)
+                        : string.Equals(key, "AutoDiscoverSwitch2Ble", StringComparison.OrdinalIgnoreCase));
                 }
 
                 var langCode = cfg.TryGetValue("Language", out var lc) && !string.IsNullOrWhiteSpace(lc) ? lc : "auto";
@@ -927,7 +992,12 @@ internal sealed class AdwaitaMainWindow
             _doctorSettingsBtn.SetLabel(L.T("btn_doctor"));
 
             _logsTitleLabel.SetText(L.T("tab_logs"));
+            _logSearchEntry.SetPlaceholderText(L.T("log_search_placeholder"));
+            _logFilterAllBtn.SetLabel(L.T("log_filter_all"));
+            _logFilterInfoBtn.SetLabel(L.T("log_filter_info"));
+            _logFilterWarnBtn.SetLabel(L.T("log_filter_warn"));
             _logsDoctorBtn.SetLabel(L.T("btn_doctor"));
+            _logsClearBtn.SetLabel(L.T("btn_clear"));
             _logsCopyBtn.SetLabel(L.T("btn_copy_logs"));
 
             _lastGyroTargetSig = string.Empty;
@@ -1408,20 +1478,200 @@ internal sealed class AdwaitaMainWindow
         about.Present(_window);
     }
 
-    private void AppendLogLine(string line)
+    private void ShowDoctorDialog()
     {
-        if (_shuttingDown) return;
-        _logBuffer.GetEndIter(out var endIter);
-        _logBuffer.Insert(endIter, line + "\n", -1);
+        _session.RunDoctor();
 
-        if (_logBuffer.GetCharCount() > 24000)
+        var dialog = Adw.Dialog.New();
+        dialog.SetTitle(L.T("doctor_title"));
+        dialog.SetContentWidth(600);
+        dialog.SetContentHeight(540);
+
+        var toolbar = Adw.ToolbarView.New();
+        var header = Adw.HeaderBar.New();
+        var recheckBtn = Gtk.Button.NewWithLabel(L.T("btn_recheck"));
+        recheckBtn.AddCssClass("flat");
+        header.PackStart(recheckBtn);
+        toolbar.AddTopBar(header);
+
+        var page = Adw.PreferencesPage.New();
+        var summaryGroup = Adw.PreferencesGroup.New();
+        var checksGroup = Adw.PreferencesGroup.New();
+        checksGroup.SetTitle(EscapeMarkup(L.T("doctor_title")));
+        page.Add(summaryGroup);
+        page.Add(checksGroup);
+
+        var dynamicRows = new List<Gtk.Widget>();
+        Adw.ActionRow? summaryRow = null;
+
+        void Populate()
         {
-            _logBuffer.GetStartIter(out var start);
-            _logBuffer.GetIterAtOffset(out var cut, 8000);
-            _logBuffer.Delete(start, cut);
+            if (summaryRow != null)
+            {
+                summaryGroup.Remove(summaryRow);
+                summaryRow = null;
+            }
+            foreach (var w in dynamicRows)
+            {
+                checksGroup.Remove(w);
+            }
+            dynamicRows.Clear();
+
+            var items = _session.GetDiagnostics();
+            var okCount = items.Count(i => i.Severity is DiagnosticSeverity.Ok or DiagnosticSeverity.Info);
+            var issueCount = items.Count - okCount;
+
+            summaryRow = Adw.ActionRow.New();
+            summaryRow.SetTitle(issueCount == 0
+                ? L.F("doctor_summary_ok", items.Count)
+                : L.F("doctor_summary_issues", okCount, issueCount));
+            summaryRow.SetSubtitle(L.T("set_doctor_sub"));
+            var sumIcon = Gtk.Image.NewFromIconName(issueCount == 0 ? "emblem-ok-symbolic" : "dialog-warning-symbolic");
+            sumIcon.AddCssClass(issueCount == 0 ? "success" : "warning");
+            sumIcon.SetValign(Gtk.Align.Center);
+            summaryRow.AddPrefix(sumIcon);
+            summaryGroup.Add(summaryRow);
+
+            foreach (var item in items)
+            {
+                var row = Adw.ActionRow.New();
+                row.SetTitle(EscapeMarkup(item.Title));
+                row.SetSubtitle(item.Detail);
+
+                var (iconName, css) = item.Severity switch
+                {
+                    DiagnosticSeverity.Ok => ("emblem-ok-symbolic", "success"),
+                    DiagnosticSeverity.Info => ("dialog-information-symbolic", "accent"),
+                    DiagnosticSeverity.Warning => ("dialog-warning-symbolic", "warning"),
+                    _ => ("dialog-error-symbolic", "error")
+                };
+                var icon = Gtk.Image.NewFromIconName(iconName);
+                icon.AddCssClass(css);
+                icon.SetValign(Gtk.Align.Center);
+                row.AddPrefix(icon);
+
+                if (item.FixActionId == "update_rules")
+                {
+                    var fixBtn = Gtk.Button.NewWithLabel(L.T("btn_update_rules"));
+                    fixBtn.AddCssClass("suggested-action");
+                    fixBtn.SetValign(Gtk.Align.Center);
+                    fixBtn.OnClicked += (_, _) =>
+                    {
+                        _ = Task.Run(async () =>
+                        {
+                            await TriggerUpdateRulesAsync().ConfigureAwait(false);
+                            PostToMain(Populate);
+                        });
+                    };
+                    row.AddSuffix(fixBtn);
+                }
+
+                checksGroup.Add(row);
+                dynamicRows.Add(row);
+            }
         }
 
+        recheckBtn.OnClicked += (_, _) =>
+        {
+            _session.RunDoctor();
+            Populate();
+        };
+
+        Populate();
+        toolbar.SetContent(page);
+        dialog.SetChild(toolbar);
+        dialog.Present(_window);
+    }
+
+    private void RebuildLogBuffer()
+    {
+        if (_shuttingDown) return;
+        _logBuffer.SetText(string.Empty, 0);
+        foreach (var entry in _session.GetLogEntries())
+        {
+            if (MatchesLogFilter(entry))
+            {
+                InsertColoredLogEntry(entry);
+            }
+        }
         ScrollLogsToEnd();
+    }
+
+    private void AppendFilteredLogEntry(StructuredLogEntry entry)
+    {
+        if (_shuttingDown || !MatchesLogFilter(entry)) return;
+        InsertColoredLogEntry(entry);
+        ScrollLogsToEnd();
+    }
+
+    private bool MatchesLogFilter(StructuredLogEntry entry)
+    {
+        if (_logLevelFilter == "info" &&
+            !string.Equals(entry.Level, "Info", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        if (_logLevelFilter == "warn" &&
+            !string.Equals(entry.Level, "Warning", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(entry.Level, "Error", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        if (!string.IsNullOrWhiteSpace(_logSearchQuery) &&
+            !entry.Formatted.Contains(_logSearchQuery.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        return true;
+    }
+
+    private void InsertColoredLogEntry(StructuredLogEntry entry)
+    {
+        _logBuffer.GetEndIter(out var endIter);
+        var line = entry.Formatted;
+        var levelTag = entry.Level.ToLowerInvariant() switch
+        {
+            "warning" or "warn" => _tagWarn,
+            "error" or "fail" => _tagErr,
+            "debug" => _tagDbg,
+            _ => _tagInfo
+        };
+
+        // Color timestamp + level badge distinctly when formatted as "HH:mm:ss [Level] ..."
+        if (line.Length > 11 && line[2] == ':' && line[5] == ':' && line[9] == '[')
+        {
+            var closeBracket = line.IndexOf(']', 10);
+            if (closeBracket > 10)
+            {
+                InsertWithTag(line[..9], _tagTs);
+                InsertWithTag(line[9..(closeBracket + 1)], levelTag);
+                _logBuffer.GetEndIter(out endIter);
+                _logBuffer.Insert(endIter, line[(closeBracket + 1)..] + "\n", -1);
+                return;
+            }
+        }
+
+        if (entry.Level is "Warning" or "Error" or "Debug")
+        {
+            InsertWithTag(line + "\n", levelTag);
+        }
+        else
+        {
+            _logBuffer.Insert(endIter, line + "\n", -1);
+        }
+    }
+
+    private void InsertWithTag(string text, Gtk.TextTag? tag)
+    {
+        var startOffset = _logBuffer.GetCharCount();
+        _logBuffer.GetEndIter(out var endIter);
+        _logBuffer.Insert(endIter, text, -1);
+        if (tag != null)
+        {
+            _logBuffer.GetIterAtOffset(out var sIter, startOffset);
+            _logBuffer.GetEndIter(out var eIter);
+            _logBuffer.ApplyTag(tag, sIter, eIter);
+        }
     }
 
     private void ScrollLogsToEnd()

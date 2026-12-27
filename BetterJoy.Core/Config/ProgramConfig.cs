@@ -10,6 +10,7 @@ public class ProgramConfig : Config
     public bool PurgeWhitelist = false;
     public bool PurgeAffectedDevices = false;
     public bool MotionServer = true;
+    public bool AutoDiscoverSwitch2Ble = true;
     public IPAddress IP = IPAddress.Loopback;
     public int Port = 26760;
 
@@ -22,6 +23,7 @@ public class ProgramConfig : Config
         PurgeWhitelist = config.PurgeWhitelist;
         PurgeAffectedDevices = config.PurgeAffectedDevices;
         MotionServer = config.MotionServer;
+        AutoDiscoverSwitch2Ble = config.AutoDiscoverSwitch2Ble;
         IP = config.IP;
         Port = config.Port;
     }
@@ -33,6 +35,7 @@ public class ProgramConfig : Config
         TryUpdateSetting("PurgeWhitelist", ref PurgeWhitelist);
         TryUpdateSetting("PurgeAffectedDevices", ref PurgeAffectedDevices);
         TryUpdateSetting("MotionServer", ref MotionServer);
+        TryUpdateSetting("AutoDiscoverSwitch2Ble", ref AutoDiscoverSwitch2Ble);
         TryUpdateSetting("IP", ref IP);
         TryUpdateSetting("Port", ref Port);
     }

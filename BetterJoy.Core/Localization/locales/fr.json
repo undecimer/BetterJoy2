@@ -139,5 +139,17 @@
   "proton_banner_body": "Les jeux XInput uniquement peuvent ignorer le mode {0} tant que PROTON_ENABLE_WAYLAND=1 est actif. Passez en Xbox 360 si la manette n'est pas détectée.",
   "btn_switch_x360": "Passer en Xbox 360",
   "btn_dismiss": "Ignorer",
-  "toast_switched_x360": "Sortie virtuelle passée en Xbox 360"
+  "toast_switched_x360": "Sortie virtuelle passée en Xbox 360",
+  "set_ble_auto_discover": "Découverte auto Switch 2 (BLE)",
+  "set_ble_auto_discover_sub": "Reconnecter et associer automatiquement les manettes Switch 2 proches en Bluetooth LE",
+  "doctor_title": "Diagnostic système",
+  "doctor_summary_ok": "Les {0} vérifications ont réussi",
+  "doctor_summary_issues": "{0} réussies · {1} à vérifier",
+  "btn_recheck": "Revérifier",
+  "log_search_placeholder": "Filtrer les journaux...",
+  "log_filter_all": "Tout",
+  "log_filter_info": "Info",
+  "log_filter_warn": "Alertes et erreurs",
+  "win_doctor_title": "État du système (Doctor)",
+  "win_doctor_sub": "Diagnostic en direct des pilotes, du Bluetooth et du serveur DSU"
 }

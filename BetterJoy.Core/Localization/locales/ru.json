@@ -139,5 +139,17 @@
   "proton_banner_body": "Игры с поддержкой только XInput могут игнорировать режим {0}, пока активен PROTON_ENABLE_WAYLAND=1. Переключитесь на Xbox 360, если ввод не определяется.",
   "btn_switch_x360": "Переключить на Xbox 360",
   "btn_dismiss": "Скрыть",
-  "toast_switched_x360": "Виртуальный вывод переключён на Xbox 360"
+  "toast_switched_x360": "Виртуальный вывод переключён на Xbox 360",
+  "set_ble_auto_discover": "Автопоиск Switch 2 (BLE)",
+  "set_ble_auto_discover_sub": "Автоматически переподключать и сопрягать ближайшие контроллеры Switch 2 по Bluetooth LE",
+  "doctor_title": "Диагностика системы",
+  "doctor_summary_ok": "Все {0} проверок пройдены",
+  "doctor_summary_issues": "{0} пройдено · {1} требуют внимания",
+  "btn_recheck": "Перепроверить",
+  "log_search_placeholder": "Фильтр журнала...",
+  "log_filter_all": "Все",
+  "log_filter_info": "Инфо",
+  "log_filter_warn": "Предупр. и ошибки",
+  "win_doctor_title": "Состояние системы (Doctor)",
+  "win_doctor_sub": "Живая диагностика драйверов, Bluetooth и DSU-сервера"
 }

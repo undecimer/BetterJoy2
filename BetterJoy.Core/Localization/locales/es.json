@@ -139,5 +139,17 @@
   "proton_banner_body": "Los juegos solo XInput pueden ignorar el modo {0} mientras PROTON_ENABLE_WAYLAND=1 esté activo. Cambia a Xbox 360 si no detecta el mando.",
   "btn_switch_x360": "Cambiar a Xbox 360",
   "btn_dismiss": "Descartar",
-  "toast_switched_x360": "Salida virtual cambiada a Xbox 360"
+  "toast_switched_x360": "Salida virtual cambiada a Xbox 360",
+  "set_ble_auto_discover": "Autodescubrir Switch 2 (BLE)",
+  "set_ble_auto_discover_sub": "Reconectar y emparejar automáticamente mandos Switch 2 cercanos por Bluetooth LE",
+  "doctor_title": "Doctor del sistema",
+  "doctor_summary_ok": "Las {0} comprobaciones están bien",
+  "doctor_summary_issues": "{0} correctas · {1} requieren atención",
+  "btn_recheck": "Recomprobar",
+  "log_search_placeholder": "Filtrar registros...",
+  "log_filter_all": "Todo",
+  "log_filter_info": "Info",
+  "log_filter_warn": "Avisos y errores",
+  "win_doctor_title": "Estado del sistema (Doctor)",
+  "win_doctor_sub": "Diagnóstico en vivo de drivers, Bluetooth y servidor de movimiento"
 }

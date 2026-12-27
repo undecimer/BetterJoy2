@@ -11,6 +11,8 @@ using BetterJoy.Linux.Switch2.Ble;
 
 namespace BetterJoy.App;
 
+public sealed record StructuredLogEntry(DateTime Timestamp, string Level, string Message, string Formatted);
+
 /// <summary>
 /// Shared UI-agnostic backend session connecting to either a running
 /// <c>betterjoy run</c> daemon via Unix domain socket IPC or an in-process
@@ -18,8 +20,10 @@ namespace BetterJoy.App;
 /// </summary>
 public sealed class BackendSession : IDisposable
 {
+    private const int MaxLogEntries = 500;
     private readonly LinuxDaemonIpcClient _ipcClient = new();
     private readonly StringBuilder _logBuffer = new();
+    private readonly List<StructuredLogEntry> _logEntries = [];
     private readonly object _logLock = new();
 
     private BetterJoyLinuxEngine? _inProcessEngine;
@@ -32,6 +36,29 @@ public sealed class BackendSession : IDisposable
 
     public event Action<EngineStatusSnapshot>? StatusChanged;
     public event Action<string>? LogLineAppended;
+    public event Action<StructuredLogEntry>? LogEntryAppended;
+    public event Action? LogsCleared;
+
+    public IReadOnlyList<StructuredLogEntry> GetLogEntries()
+    {
+        lock (_logLock)
+        {
+            return [.. _logEntries];
+        }
+    }
+
+    public IReadOnlyList<DiagnosticCheckItem> GetDiagnostics()
+        => LinuxSystemSetup.RunDiagnostics(LastStatus);
+
+    public void ClearLogs()
+    {
+        lock (_logLock)
+        {
+            _logBuffer.Clear();
+            _logEntries.Clear();
+        }
+        LogsCleared?.Invoke();
+    }
 
     public void SetHostCallbacks(Action? onShowUi, Action? onShutdownRequested)
     {
@@ -76,7 +103,7 @@ public sealed class BackendSession : IDisposable
                     {
                         foreach (var line in lines)
                         {
-                            AppendLog($"{line.Timestamp:HH:mm:ss} [{line.Level}] {line.Message}");
+                            AppendStructuredLog(line.Timestamp, line.Level, line.Message);
                         }
                     }
                 }
@@ -98,7 +125,7 @@ public sealed class BackendSession : IDisposable
         _logEmittedHandler = line =>
         {
             if (_shuttingDown) return;
-            AppendLog($"{line.Timestamp:HH:mm:ss} [{line.Level}] {line.Message}");
+            AppendStructuredLog(line.Timestamp, line.Level, line.Message);
         };
         _stateChangedHandler = () =>
         {
@@ -388,75 +415,52 @@ public sealed class BackendSession : IDisposable
 
     public void RunDoctor()
     {
-        AppendLog("=== BetterJoy2 Linux Doctor ===");
-        var rules = LinuxSystemSetup.CheckStatus();
-        if (rules.UinputAccessible)
+        AppendStructuredLog(DateTime.Now, "Info", "=== BetterJoy2 Linux Doctor ===");
+        foreach (var item in GetDiagnostics())
         {
-            AppendLog("[OK] /dev/uinput read/write available");
-        }
-        else
-        {
-            AppendLog("[FAIL] /dev/uinput unavailable — click 'Update System Rules' or run 'betterjoy setup-udev'");
-        }
-
-        if (rules.UhidAccessible)
-        {
-            AppendLog("[OK] /dev/uhid read/write available (native Switch Pro / DualSense / DS4 HID + Gyro + HD Rumble)");
-        }
-        else
-        {
-            AppendLog("[WARN] /dev/uhid unavailable — click 'Update System Rules' or run 'betterjoy setup-udev' to enable native HID Gyro & HD Rumble");
-        }
-
-        foreach (var lib in new[] { "libhidapi-hidraw.so.0", "libusb-1.0.so.0", "libpulse-simple.so.0", "libgtk-4.so.1", "libadwaita-1.so.0" })
-        {
-            if (NativeLibrary.TryLoad(lib, out var h))
+            var (tag, lvl) = item.Severity switch
             {
-                NativeLibrary.Free(h);
-                AppendLog($"[OK] {lib}");
-            }
-            else
-            {
-                var level = lib is "libgtk-4.so.1" or "libadwaita-1.so.0" ? "INFO" : "FAIL";
-                AppendLog($"[{level}] {lib} missing");
-            }
+                DiagnosticSeverity.Ok => ("OK", "Info"),
+                DiagnosticSeverity.Info => ("INFO", "Info"),
+                DiagnosticSeverity.Warning => ("WARN", "Warning"),
+                _ => ("FAIL", "Error")
+            };
+            AppendStructuredLog(DateTime.Now, lvl, $"[{tag}] {item.Title}: {item.Detail}");
         }
-
-        if (rules.InstalledRulesVersion >= rules.RequiredRulesVersion)
-        {
-            AppendLog($"[OK] udev rules v{rules.InstalledRulesVersion} (up to date)");
-        }
-        else if (rules.InstalledRulesVersion == 0)
-        {
-            AppendLog($"[WARN] udev rules missing (required v{rules.RequiredRulesVersion}) — click 'Update System Rules' or run 'betterjoy setup-udev'");
-        }
-        else
-        {
-            AppendLog($"[WARN] udev rules v{rules.InstalledRulesVersion} -> v{rules.RequiredRulesVersion} update available — click 'Update System Rules' or run 'betterjoy setup-udev'");
-        }
-
-        AppendLog(LinuxBleScanner.HasSystemBluetoothAdapter()
-            ? "[OK] Bluetooth adapter detected"
-            : "[WARN] No Bluetooth adapter in /sys/class/bluetooth (USB-C still works)");
-
-        AppendLog(LinuxSystemSetup.AreBleIntervalsOptimized()
-            ? "[OK] BlueZ [LE] low-latency polling intervals configured (67–133 Hz)"
-            : "[INFO] BlueZ [LE] polling intervals at default (~18 Hz) — click 'Update System Rules' to optimize to 67–133 Hz");
     }
 
     public void AppendLog(string line)
     {
+        var level = line.Contains("[Error]", StringComparison.OrdinalIgnoreCase) || line.Contains("[FAIL]", StringComparison.OrdinalIgnoreCase)
+            ? "Error"
+            : (line.Contains("[Warning]", StringComparison.OrdinalIgnoreCase) || line.Contains("[WARN]", StringComparison.OrdinalIgnoreCase)
+                ? "Warning"
+                : (line.Contains("[Debug]", StringComparison.OrdinalIgnoreCase) ? "Debug" : "Info"));
+        AppendStructuredLog(DateTime.Now, level, line, alreadyFormatted: true);
+    }
+
+    private void AppendStructuredLog(DateTime timestamp, string level, string message, bool alreadyFormatted = false)
+    {
         if (_shuttingDown) return;
+        var formatted = alreadyFormatted ? message : $"{timestamp:HH:mm:ss} [{level}] {message}";
+        var entry = new StructuredLogEntry(timestamp, level, message, formatted);
+
         lock (_logLock)
         {
-            _logBuffer.AppendLine(line);
+            _logBuffer.AppendLine(formatted);
             if (_logBuffer.Length > 24000)
             {
                 _logBuffer.Remove(0, 8000);
             }
+            _logEntries.Add(entry);
+            if (_logEntries.Count > MaxLogEntries)
+            {
+                _logEntries.RemoveAt(0);
+            }
         }
 
-        LogLineAppended?.Invoke(line);
+        LogLineAppended?.Invoke(formatted);
+        LogEntryAppended?.Invoke(entry);
     }
 
     public void ShutdownSync(bool stopRemoteDaemon = false)

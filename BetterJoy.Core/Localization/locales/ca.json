@@ -139,5 +139,17 @@
   "proton_banner_body": "Els jocs només XInput poden ignorar el mode {0} mentre PROTON_ENABLE_WAYLAND=1 estigui actiu. Canvia a Xbox 360 si no es detecta el comandament.",
   "btn_switch_x360": "Canviar a Xbox 360",
   "btn_dismiss": "Descarta",
-  "toast_switched_x360": "Sortida virtual canviada a Xbox 360"
+  "toast_switched_x360": "Sortida virtual canviada a Xbox 360",
+  "set_ble_auto_discover": "Autodetectar Switch 2 (BLE)",
+  "set_ble_auto_discover_sub": "Reconnecta i vincula automàticament comandaments Switch 2 propers per Bluetooth LE",
+  "doctor_title": "Diagnòstic del sistema",
+  "doctor_summary_ok": "Les {0} comprovacions han passat",
+  "doctor_summary_issues": "{0} correctes · {1} requereixen atenció",
+  "btn_recheck": "Torna a comprovar",
+  "log_search_placeholder": "Filtra els registres...",
+  "log_filter_all": "Tot",
+  "log_filter_info": "Info",
+  "log_filter_warn": "Avisos i errors",
+  "win_doctor_title": "Estat del sistema (Doctor)",
+  "win_doctor_sub": "Diagnòstic en directe de controladors, Bluetooth i servidor DSU"
 }

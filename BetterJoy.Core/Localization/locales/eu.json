@@ -139,5 +139,17 @@
   "proton_banner_body": "XInput soilik erabiltzen duten jokoek {0} modua bazter dezakete PROTON_ENABLE_WAYLAND=1 aktibo dagoenean. Aldatu Xbox 360 modura sarrerarik hautematen ez bada.",
   "btn_switch_x360": "Aldatu Xbox 360ra",
   "btn_dismiss": "Baztertu",
-  "toast_switched_x360": "Irteera birtuala Xbox 360ra aldatu da"
+  "toast_switched_x360": "Irteera birtuala Xbox 360ra aldatu da",
+  "set_ble_auto_discover": "Switch 2 automatikoki bilatu (BLE)",
+  "set_ble_auto_discover_sub": "Birkonektatu eta parekatu automatikoki inguruko Switch 2 aginteak Bluetooth LE bidez",
+  "doctor_title": "Sistemaren diagnostikoa",
+  "doctor_summary_ok": "{0} egiaztapen guztiak ondo",
+  "doctor_summary_issues": "{0} ondo · {1} berrikusteko",
+  "btn_recheck": "Berriro egiaztatu",
+  "log_search_placeholder": "Iragazi erregistroak...",
+  "log_filter_all": "Denak",
+  "log_filter_info": "Info",
+  "log_filter_warn": "Abisuak eta erroreak",
+  "win_doctor_title": "Sistemaren egoera (Doctor)",
+  "win_doctor_sub": "Driver, Bluetooth eta mugimendu zerbitzariaren zuzeneko diagnostikoa"
 }

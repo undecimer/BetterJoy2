@@ -30,6 +30,7 @@ public sealed class JsonConfigProvider : IConfigProvider
         ["IP"] = "127.0.0.1",
         ["Port"] = "26760",
         ["MotionServer"] = "true",
+        ["AutoDiscoverSwitch2Ble"] = "true",
         ["LowFreqRumble"] = "160",
         ["HighFreqRumble"] = "320",
         ["EnableRumble"] = "true",

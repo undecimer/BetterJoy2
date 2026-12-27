@@ -21,6 +21,11 @@ public sealed record KnownBleController(string Address, ushort ProductId, string
 /// </summary>
 public sealed class LinuxBleScanner : IDisposable
 {
+    private const string BleMonAppPath = "/io/github/undecimer/BetterJoy2/blemon";
+    private const string BleMonObjPath = "/io/github/undecimer/BetterJoy2/blemon/ns2";
+    private const string BleMonManagerIface = "org.bluez.AdvertisementMonitorManager1";
+    private const string BleMonIface = "org.bluez.AdvertisementMonitor1";
+
     private readonly ILogger? _logger;
     private readonly string _knownDevicesPath;
     private readonly object _knownLock = new();
@@ -31,12 +36,16 @@ public sealed class LinuxBleScanner : IDisposable
     private string? _adapterMac;
     private IDisposable? _addedSub;
     private IDisposable? _propsSub;
+    private bool _monHandlersAdded;
+    private bool _monRegistered;
     private bool _discovering;
     private bool _disposed;
 
     public bool AdapterAvailable => !string.IsNullOrEmpty(_adapterPath) && !string.IsNullOrEmpty(_adapterMac);
     public string? AdapterPath => _adapterPath;
     public string? AdapterMac => _adapterMac;
+    public bool SupportsAdvertisementMonitor { get; private set; }
+    public bool UsingAdvertisementMonitor => _monRegistered;
 
     public event Action<BleAdvertisementHit>? Switch2Detected;
 
@@ -126,6 +135,7 @@ public sealed class LinuxBleScanner : IDisposable
 
             _adapterPath = objects.Path;
             _adapterMac = objects.Mac;
+            SupportsAdvertisementMonitor = objects.HasAdvMonitor;
             return true;
         }
         catch (Exception e)
@@ -177,49 +187,61 @@ public sealed class LinuxBleScanner : IDisposable
         return writer.CreateMessage();
     }
 
-    private static (string? Path, string? Mac) ReadAdapterInfo(Message message)
+    private static (string? Path, string? Mac, bool HasAdvMonitor) ReadAdapterInfo(Message message)
     {
         var reader = message.GetBodyReader();
         var objectsEnd = reader.ReadDictionaryStart();
         string? foundPath = null;
         string? foundMac = null;
+        bool hasAdvMon = false;
 
         while (reader.HasNext(objectsEnd))
         {
             var path = reader.ReadObjectPathAsString();
             var ifacesEnd = reader.ReadDictionaryStart();
+            bool sawAdapterOnPath = false;
+            bool sawMonOnPath = false;
+            string? addrOnPath = null;
             while (reader.HasNext(ifacesEnd))
             {
                 var iface = reader.ReadString();
                 var propsEnd = reader.ReadDictionaryStart();
-                string? addr = null;
                 while (reader.HasNext(propsEnd))
                 {
                     var prop = reader.ReadString();
                     if (iface == "org.bluez.Adapter1" && prop == "Address")
                     {
                         var val = reader.ReadVariantValue();
-                        addr = val.GetString();
+                        addrOnPath = val.GetString();
                     }
                     else
                     {
                         reader.ReadVariantValue();
                     }
                 }
-                if (iface == "org.bluez.Adapter1" && foundPath == null)
+                if (iface == "org.bluez.Adapter1")
                 {
-                    foundPath = path;
-                    foundMac = addr;
+                    sawAdapterOnPath = true;
                 }
+                else if (iface == BleMonManagerIface)
+                {
+                    sawMonOnPath = true;
+                }
+            }
+            if (sawAdapterOnPath && foundPath == null)
+            {
+                foundPath = path;
+                foundMac = addrOnPath;
+                hasAdvMon = sawMonOnPath;
             }
         }
 
-        return (foundPath, foundMac);
+        return (foundPath, foundMac, hasAdvMon);
     }
 
-    public async Task StartDiscoveryAsync(CancellationToken ct = default)
+    private async Task EnsureSignalSubscriptionsAsync()
     {
-        if (!AdapterAvailable || _conn == null || _adapterPath == null) return;
+        if (_conn == null) return;
 
         _addedSub ??= await _conn.AddMatchAsync(
             new MatchRule
@@ -248,6 +270,89 @@ public sealed class LinuxBleScanner : IDisposable
             readerState: null,
             emitOnCapturedContext: false,
             flags: ObserverFlags.None).ConfigureAwait(false);
+    }
+
+    public async Task StartBackgroundScanAsync(CancellationToken ct = default)
+    {
+        if (!AdapterAvailable || _conn == null || _adapterPath == null) return;
+        await EnsureSignalSubscriptionsAsync().ConfigureAwait(false);
+
+        if (SupportsAdvertisementMonitor)
+        {
+            if (await StartPassiveMonitorAsync(ct).ConfigureAwait(false))
+            {
+                return;
+            }
+        }
+
+        await StartDiscoveryAsync(ct).ConfigureAwait(false);
+    }
+
+    public async Task<bool> StartPassiveMonitorAsync(CancellationToken ct = default)
+    {
+        if (!AdapterAvailable || _conn == null || _adapterPath == null) return false;
+        if (_monRegistered) return true;
+
+        if (!_monHandlersAdded)
+        {
+            _conn.AddMethodHandler(new BleMonObjectManagerHandler());
+            _conn.AddMethodHandler(new BleMonMonitorHandler(this));
+            _monHandlersAdded = true;
+        }
+
+        try
+        {
+            var msg = BuildMonitorManagerMessage(_conn, _adapterPath, "RegisterMonitor");
+            await _conn.CallMethodAsync(msg).ConfigureAwait(false);
+            _monRegistered = true;
+            _logger?.Log("Switch 2 BLE passive AdvertisementMonitor1 active (0x0553 filter).", LogLevel.Info);
+            return true;
+        }
+        catch (Exception e)
+        {
+            _monRegistered = false;
+            _logger?.Log($"BlueZ AdvertisementMonitor1 unavailable ({e.Message}); falling back to active LE discovery.", LogLevel.Debug);
+            return false;
+        }
+    }
+
+    public async Task StopPassiveMonitorAsync()
+    {
+        if (!_monRegistered || _conn == null || _adapterPath == null) return;
+        _monRegistered = false;
+
+        try
+        {
+            var msg = BuildMonitorManagerMessage(_conn, _adapterPath, "UnregisterMonitor");
+            await _conn.CallMethodAsync(msg).ConfigureAwait(false);
+        }
+        catch { }
+    }
+
+    private static MessageBuffer BuildMonitorManagerMessage(Connection conn, string adapterPath, string member)
+    {
+        using var writer = conn.GetMessageWriter();
+        writer.WriteMethodCallHeader(
+            destination: "org.bluez",
+            path: adapterPath,
+            @interface: BleMonManagerIface,
+            signature: "o",
+            member: member);
+        writer.WriteObjectPath(BleMonAppPath);
+        return writer.CreateMessage();
+    }
+
+    public async Task StopAllScanningAsync()
+    {
+        await StopDiscoveryAsync().ConfigureAwait(false);
+        await StopPassiveMonitorAsync().ConfigureAwait(false);
+    }
+
+    public async Task StartDiscoveryAsync(CancellationToken ct = default)
+    {
+        if (!AdapterAvailable || _conn == null || _adapterPath == null) return;
+
+        await EnsureSignalSubscriptionsAsync().ConfigureAwait(false);
 
         try
         {
@@ -441,8 +546,145 @@ public sealed class LinuxBleScanner : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        try { Task.Run(StopAllScanningAsync).Wait(300); } catch { }
         try { _addedSub?.Dispose(); } catch { }
         try { _propsSub?.Dispose(); } catch { }
         try { _conn?.Dispose(); } catch { }
+    }
+
+    private sealed class BleMonObjectManagerHandler : IMethodHandler
+    {
+        public string Path => BleMonAppPath;
+        public bool RunMethodHandlerSynchronously(Message message) => true;
+
+        public ValueTask HandleMethodAsync(MethodContext context)
+        {
+            if (context.Request.InterfaceAsString == "org.freedesktop.DBus.ObjectManager" &&
+                context.Request.MemberAsString == "GetManagedObjects")
+            {
+                var reply = context.CreateReplyWriter("a{oa{sa{sv}}}");
+                try
+                {
+                    var outer = reply.WriteDictionaryStart();
+                    reply.WriteDictionaryEntryStart();
+                    reply.WriteObjectPath(BleMonObjPath);
+                    var ifaces = reply.WriteDictionaryStart();
+                    reply.WriteDictionaryEntryStart();
+                    reply.WriteString(BleMonIface);
+                    WriteMonitorProperties(ref reply);
+                    reply.WriteDictionaryEnd(ifaces);
+                    reply.WriteDictionaryEnd(outer);
+                    context.Reply(reply.CreateMessage());
+                }
+                finally
+                {
+                    reply.Dispose();
+                }
+                return ValueTask.CompletedTask;
+            }
+
+            context.ReplyError("org.freedesktop.DBus.Error.UnknownMethod", "Unknown method");
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class BleMonMonitorHandler(LinuxBleScanner owner) : IMethodHandler
+    {
+        public string Path => BleMonObjPath;
+        public bool RunMethodHandlerSynchronously(Message message) => true;
+
+        public ValueTask HandleMethodAsync(MethodContext context)
+        {
+            var iface = context.Request.InterfaceAsString;
+            var member = context.Request.MemberAsString;
+
+            if (iface == "org.freedesktop.DBus.Properties")
+            {
+                if (member == "GetAll")
+                {
+                    var reply = context.CreateReplyWriter("a{sv}");
+                    try
+                    {
+                        WriteMonitorProperties(ref reply);
+                        context.Reply(reply.CreateMessage());
+                    }
+                    finally
+                    {
+                        reply.Dispose();
+                    }
+                    return ValueTask.CompletedTask;
+                }
+                if (member == "Get")
+                {
+                    var reader = context.Request.GetBodyReader();
+                    _ = reader.ReadString();
+                    var prop = reader.ReadString();
+                    var reply = context.CreateReplyWriter("v");
+                    try
+                    {
+                        if (prop == "Type")
+                        {
+                            reply.WriteVariantString("or_patterns");
+                        }
+                        else if (prop == "Patterns")
+                        {
+                            reply.WriteSignature("a(yyay)");
+                            WriteNs2Patterns(ref reply);
+                        }
+                        else
+                        {
+                            reply.WriteVariantString(string.Empty);
+                        }
+                        context.Reply(reply.CreateMessage());
+                    }
+                    finally
+                    {
+                        reply.Dispose();
+                    }
+                    return ValueTask.CompletedTask;
+                }
+            }
+            else if (iface == BleMonIface)
+            {
+                if (member == "Release")
+                {
+                    owner._monRegistered = false;
+                }
+                // DeviceFound/DeviceLost/Activate are acknowledged; actual ManufacturerData arrives via InterfacesAdded/PropertiesChanged.
+                using var reply = context.CreateReplyWriter(null);
+                context.Reply(reply.CreateMessage());
+                return ValueTask.CompletedTask;
+            }
+
+            context.ReplyError("org.freedesktop.DBus.Error.UnknownMethod", "Unknown method");
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private static void WriteMonitorProperties(ref MessageWriter writer)
+    {
+        var props = writer.WriteDictionaryStart();
+        writer.WriteDictionaryEntryStart();
+        writer.WriteString("Type");
+        writer.WriteVariantString("or_patterns");
+        writer.WriteDictionaryEntryStart();
+        writer.WriteString("Patterns");
+        writer.WriteSignature("a(yyay)");
+        WriteNs2Patterns(ref writer);
+        writer.WriteDictionaryEnd(props);
+    }
+
+    private static void WriteNs2Patterns(ref MessageWriter writer)
+    {
+        // AD type 0xFF (Manufacturer Specific Data), offset 0, Nintendo Switch 2 Company ID 0x0553 (little-endian: 0x53, 0x05)
+        var arr = writer.WriteArrayStart(DBusType.Struct);
+        writer.WriteStructureStart();
+        writer.WriteByte(0);
+        writer.WriteByte(0xFF);
+        var pat = writer.WriteArrayStart(DBusType.Byte);
+        writer.WriteByte(0x53);
+        writer.WriteByte(0x05);
+        writer.WriteArrayEnd(pat);
+        writer.WriteArrayEnd(arr);
     }
 }

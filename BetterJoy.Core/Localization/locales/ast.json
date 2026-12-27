@@ -139,5 +139,17 @@
   "proton_banner_body": "Los xuegos namái XInput pueden ignorar el mou {0} mientres PROTON_ENABLE_WAYLAND=1 tea activu. Camuda a Xbox 360 si nun detecta'l mandu.",
   "btn_switch_x360": "Camudar a Xbox 360",
   "btn_dismiss": "Descartar",
-  "toast_switched_x360": "Salida virtual camudada a Xbox 360"
+  "toast_switched_x360": "Salida virtual camudada a Xbox 360",
+  "set_ble_auto_discover": "Autodetectar Switch 2 (BLE)",
+  "set_ble_auto_discover_sub": "Reconeutar y empareyar automáticamente mandos Switch 2 averaos per Bluetooth LE",
+  "doctor_title": "Doctor del sistema",
+  "doctor_summary_ok": "Les {0} comprobaciones tán bien",
+  "doctor_summary_issues": "{0} correutes · {1} necesiten atención",
+  "btn_recheck": "Recomprobar",
+  "log_search_placeholder": "Peñerar rexistros...",
+  "log_filter_all": "Too",
+  "log_filter_info": "Info",
+  "log_filter_warn": "Avisos y errores",
+  "win_doctor_title": "Estáu del sistema (Doctor)",
+  "win_doctor_sub": "Diagnósticu en direutu de drivers, Bluetooth y sirvidor de movimientu"
 }

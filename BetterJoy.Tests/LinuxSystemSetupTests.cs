@@ -94,4 +94,33 @@ public sealed class LinuxSystemSetupTests
         var ex = Record.Exception(() => _ = Device.IsReadInterruptSupported);
         Assert.Null(ex);
     }
+
+    [Fact]
+    public void AutoDiscoverSwitch2Ble_DefaultsToTrueInCoreAndLinuxConfig()
+    {
+        var defaults = BetterJoy.Linux.Config.JsonConfigProvider.CreateDefaults();
+        Assert.True(defaults.TryGetValue("AutoDiscoverSwitch2Ble", out var val));
+        Assert.Equal("true", val);
+
+        var progCfg = new BetterJoy.Config.ProgramConfig(logger: null!);
+        Assert.True(progCfg.AutoDiscoverSwitch2Ble);
+    }
+
+    [Fact]
+    public void RunDiagnostics_ReturnsStructuredChecks()
+    {
+        var items = LinuxSystemSetup.RunDiagnostics();
+        Assert.NotEmpty(items);
+        Assert.Contains(items, i => i.Id == "uinput");
+        Assert.Contains(items, i => i.Id == "uhid");
+        Assert.Contains(items, i => i.Id == "udev");
+        Assert.Contains(items, i => i.Id == "bt");
+        Assert.Contains(items, i => i.Id == "ble_latency");
+        Assert.Contains(items, i => i.Id == "libs");
+        Assert.All(items, i =>
+        {
+            Assert.False(string.IsNullOrWhiteSpace(i.Title));
+            Assert.False(string.IsNullOrWhiteSpace(i.Detail));
+        });
+    }
 }

@@ -683,54 +683,89 @@ public sealed partial class MainWindow : Window, IBetterJoyDesktopWindow
 
     private void OnDoctorClicked(object? sender, RoutedEventArgs e)
     {
-        AppendLog("=== BetterJoy2 Linux Doctor ===");
-        var rules = LinuxSystemSetup.CheckStatus();
-        if (rules.UinputAccessible)
-        {
-            AppendLog("[OK] /dev/uinput read/write available");
-        }
-        else
-        {
-            AppendLog("[FAIL] /dev/uinput unavailable — click 'Update System Rules' or run 'betterjoy setup-udev'");
-        }
+        var items = LinuxSystemSetup.RunDiagnostics(_lastStatus);
+        DoctorChecksPanel.Children.Clear();
+        var okCount = items.Count(i => i.Severity is DiagnosticSeverity.Ok or DiagnosticSeverity.Info);
+        var issueCount = items.Count - okCount;
+        DoctorSummaryText.Text = issueCount == 0
+            ? L.F("doctor_summary_ok", items.Count)
+            : L.F("doctor_summary_issues", okCount, issueCount);
 
-        if (rules.UhidAccessible)
+        foreach (var item in items)
         {
-            AppendLog("[OK] /dev/uhid read/write available (native Switch Pro / DualSense / DS4 HID + Gyro + HD Rumble)");
-        }
-        else
-        {
-            AppendLog("[WARN] /dev/uhid unavailable — click 'Update System Rules' or run 'betterjoy setup-udev' to enable native HID Gyro & HD Rumble");
-        }
-
-        foreach (var lib in new[] { "libhidapi-hidraw.so.0", "libusb-1.0.so.0", "libpulse-simple.so.0" })
-        {
-            if (NativeLibrary.TryLoad(lib, out var h))
+            var (badge, hex) = item.Severity switch
             {
-                NativeLibrary.Free(h);
-                AppendLog($"[OK] {lib}");
-            }
-            else
+                DiagnosticSeverity.Ok => ("OK", "#10B981"),
+                DiagnosticSeverity.Info => ("INFO", "#3B82F6"),
+                DiagnosticSeverity.Warning => ("WARN", "#F59E0B"),
+                _ => ("FAIL", "#EF4444")
+            };
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+            row.Children.Add(new Border
             {
-                AppendLog($"[FAIL] {lib} missing");
+                CornerRadius = new CornerRadius(999),
+                Padding = new Thickness(6, 1),
+                Background = new SolidColorBrush(Color.Parse(hex)),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 8, 0),
+                Child = new TextBlock { Text = badge, FontSize = 9.5, FontWeight = FontWeight.Bold, Foreground = Brushes.White }
+            });
+            var text = new StackPanel();
+            text.Children.Add(new TextBlock { Text = item.Title, FontSize = 11.5, FontWeight = FontWeight.SemiBold, Foreground = new SolidColorBrush(Color.Parse("#E2E8F0")) });
+            text.Children.Add(new TextBlock { Text = item.Detail, FontSize = 10.5, TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Color.Parse("#94A3B8")) });
+            Grid.SetColumn(text, 1);
+            row.Children.Add(text);
+            if (item.FixActionId == "update_rules")
+            {
+                var btn = new Button { Content = L.T("btn_update_rules"), FontSize = 10.5, Padding = new Thickness(8, 3), Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+                btn.Click += OnUpdateSystemRulesClicked;
+                Grid.SetColumn(btn, 2);
+                row.Children.Add(btn);
             }
+            DoctorChecksPanel.Children.Add(row);
+        }
+        DoctorPanel.IsVisible = true;
+    }
+
+    private void OnCloseDoctorClicked(object? sender, RoutedEventArgs e)
+        => DoctorPanel.IsVisible = false;
+
+    private void OnClearLogsClicked(object? sender, RoutedEventArgs e)
+    {
+        _logBuffer.Clear();
+        LogTextBox.Text = string.Empty;
+    }
+
+    private void OnLogSearchChanged(object? sender, TextChangedEventArgs e)
+        => ApplyLogFilter();
+
+    private void OnLogWarnToggled(object? sender, RoutedEventArgs e)
+        => ApplyLogFilter();
+
+    private void ApplyLogFilter()
+    {
+        var query = (LogSearchBox.Text ?? string.Empty).Trim();
+        var warnOnly = LogWarnOnlyToggle.IsChecked == true;
+        if (string.IsNullOrEmpty(query) && !warnOnly)
+        {
+            LogTextBox.Text = _logBuffer.ToString();
+            LogScroller.ScrollToEnd();
+            return;
         }
 
-        if (rules.InstalledRulesVersion >= rules.RequiredRulesVersion)
+        var lines = _logBuffer.ToString().Split('\n');
+        var sb = new StringBuilder();
+        foreach (var raw in lines)
         {
-            AppendLog($"[OK] udev rules v{rules.InstalledRulesVersion} (up to date)");
+            var line = raw.TrimEnd('\r');
+            if (string.IsNullOrEmpty(line)) continue;
+            if (warnOnly && !line.Contains("WARN", StringComparison.OrdinalIgnoreCase) &&
+                !line.Contains("FAIL", StringComparison.OrdinalIgnoreCase) &&
+                !line.Contains("ERROR", StringComparison.OrdinalIgnoreCase)) continue;
+            if (!string.IsNullOrEmpty(query) && !line.Contains(query, StringComparison.OrdinalIgnoreCase)) continue;
+            sb.AppendLine(line);
         }
-        else if (rules.InstalledRulesVersion == 0)
-        {
-            AppendLog($"[WARN] udev rules missing (required v{rules.RequiredRulesVersion}) — click 'Update System Rules' or run 'betterjoy setup-udev'");
-        }
-        else
-        {
-            AppendLog($"[WARN] udev rules v{rules.InstalledRulesVersion} -> v{rules.RequiredRulesVersion} update available — click 'Update System Rules' or run 'betterjoy setup-udev'");
-        }
-        AppendLog(LinuxBleScanner.HasSystemBluetoothAdapter()
-            ? "[OK] Bluetooth adapter detected"
-            : "[WARN] No Bluetooth adapter in /sys/class/bluetooth (USB-C still works)");
+        LogTextBox.Text = sb.ToString();
     }
 
     private void OnToggleSettingsClicked(object? sender, RoutedEventArgs e)
@@ -779,6 +814,7 @@ public sealed partial class MainWindow : Window, IBetterJoyDesktopWindow
             ChkHide.IsChecked = IsTrue("UseHidHide");
             ChkMotion.IsChecked = IsTrue("MotionServer");
             ChkRumble.IsChecked = IsTrue("EnableRumble");
+            ChkAutoDiscoverBle.IsChecked = !cfg.TryGetValue("AutoDiscoverSwitch2Ble", out var ab) || !string.Equals(ab, "false", StringComparison.OrdinalIgnoreCase);
             ChkSwapAB.IsChecked = IsTrue("SwapAB");
             ChkSwapXY.IsChecked = IsTrue("SwapXY");
             ChkPro2Audio.IsChecked = IsTrue("EnablePro2Audio");
@@ -845,6 +881,7 @@ public sealed partial class MainWindow : Window, IBetterJoyDesktopWindow
             ChkHide.Content = L.T("set_hide_phys");
             ChkMotion.Content = L.T("set_motion");
             ChkRumble.Content = L.T("set_rumble");
+            ChkAutoDiscoverBle.Content = L.T("set_ble_auto_discover");
             ChkSwapAB.Content = L.T("set_swap_ab");
             ChkSwapXY.Content = L.T("set_swap_xy");
             AudioSectionLabel.Text = L.T("set_group_audio");
@@ -863,6 +900,10 @@ public sealed partial class MainWindow : Window, IBetterJoyDesktopWindow
             GyroTargetLabel.Text = L.T("set_gyro_target");
             ChkOpticalMouse.Content = L.T("set_optical_mouse");
             LogsTitleText.Text = L.T("tab_logs");
+            LogSearchBox.Watermark = L.T("log_search_placeholder");
+            LogWarnOnlyToggle.Content = L.T("log_filter_warn");
+            ClearLogsButton.Content = L.T("btn_clear");
+            DoctorRecheckButton.Content = L.T("btn_recheck");
             CopyLogsButton.Content = L.T("btn_copy_logs");
 
             _lastGyroTargetSig = string.Empty;

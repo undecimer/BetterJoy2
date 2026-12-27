@@ -139,5 +139,17 @@
   "proton_banner_body": "PROTON_ENABLE_WAYLAND=1 が有効な間、XInput 専用ゲームは {0} モードを無視する場合があります。入力が認識されない場合は Xbox 360 モードに切り替えてください。",
   "btn_switch_x360": "Xbox 360 に切り替え",
   "btn_dismiss": "閉じる",
-  "toast_switched_x360": "仮想出力を Xbox 360 に切り替えました"
+  "toast_switched_x360": "仮想出力を Xbox 360 に切り替えました",
+  "set_ble_auto_discover": "Switch 2 自動検出 (BLE)",
+  "set_ble_auto_discover_sub": "近くの Switch 2 コントローラーを Bluetooth LE で自動再接続・ペアリングします",
+  "doctor_title": "システム診断",
+  "doctor_summary_ok": "{0} 件すべて正常",
+  "doctor_summary_issues": "{0} 件正常 · {1} 件要確認",
+  "btn_recheck": "再チェック",
+  "log_search_placeholder": "ログを絞り込み...",
+  "log_filter_all": "すべて",
+  "log_filter_info": "情報",
+  "log_filter_warn": "警告とエラー",
+  "win_doctor_title": "システム状態 (Doctor)",
+  "win_doctor_sub": "ドライバー、Bluetooth、モーションサーバーのライブ診断"
 }
