@@ -202,4 +202,79 @@ public sealed class LinuxUhidProtocolTests
         Assert.Equal((short)-456, BitConverter.ToInt16(ds4Report.Slice(17, 2)));
         Assert.Equal((short)8192, BitConverter.ToInt16(ds4Report.Slice(21, 2)));
     }
+
+    [Fact]
+    public void DualSenseAndDualShock4_HidDescriptors_DeclareGamepadControlsAndExact504Bits()
+    {
+        AssertSonyGamepadDescriptor(LinuxUhidDualSense.ReportDescriptorBytes, "DualSense");
+        AssertSonyGamepadDescriptor(LinuxUhidDualShock4.ReportDescriptorBytes, "DualShock4");
+    }
+
+    private static void AssertSonyGamepadDescriptor(ReadOnlySpan<byte> desc, string label)
+    {
+        Assert.True(ContainsSequence(desc, [0x05, 0x01, 0x09, 0x05]), $"{label} missing Generic Desktop / Game Pad header.");
+        Assert.True(ContainsSequence(desc, [0x09, 0x39]), $"{label} missing Hat Switch usage (0x39).");
+        Assert.True(ContainsSequence(desc, [0x05, 0x09, 0x19, 0x01, 0x29, 0x0E]), $"{label} missing 14-button usage range.");
+        Assert.True(ContainsSequence(desc, [0x09, 0x33, 0x09, 0x34]), $"{label} missing Rx/Ry trigger usages.");
+
+        var input01Bits = SumInputReportBits(desc, targetReportId: 0x01);
+        Assert.Equal(504, input01Bits); // 63 payload bytes * 8 bits (+ 1 Report ID byte = 64 bytes total)
+    }
+
+    private static bool ContainsSequence(ReadOnlySpan<byte> haystack, ReadOnlySpan<byte> needle)
+    {
+        return haystack.IndexOf(needle) >= 0;
+    }
+
+    private static int SumInputReportBits(ReadOnlySpan<byte> desc, byte targetReportId)
+    {
+        var i = 0;
+        var reportId = 0;
+        var reportSize = 0;
+        var reportCount = 0;
+        var totalBits = 0;
+
+        while (i < desc.Length)
+        {
+            var prefix = desc[i++];
+            if (prefix == 0xFE) // long item
+            {
+                if (i + 1 >= desc.Length) break;
+                var len = desc[i];
+                i += 2 + len;
+                continue;
+            }
+
+            var sizeCode = prefix & 0x03;
+            var dataLen = sizeCode == 3 ? 4 : sizeCode;
+            var tag = prefix & 0xFC;
+            var value = 0;
+            for (var b = 0; b < dataLen && i + b < desc.Length; b++)
+            {
+                value |= desc[i + b] << (8 * b);
+            }
+            i += dataLen;
+
+            switch (tag)
+            {
+                case 0x84: // Report ID
+                    reportId = value;
+                    break;
+                case 0x74: // Report Size
+                    reportSize = value;
+                    break;
+                case 0x94: // Report Count
+                    reportCount = value;
+                    break;
+                case 0x80: // Input
+                    if (reportId == targetReportId)
+                    {
+                        totalBits += reportSize * reportCount;
+                    }
+                    break;
+            }
+        }
+
+        return totalBits;
+    }
 }

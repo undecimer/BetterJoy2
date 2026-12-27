@@ -144,6 +144,7 @@ public sealed class BetterJoyLinuxEngine : IControllerUiHost, IDisposable
     private JoyconManager? _manager;
     private UdpServer? _udpServer;
     private LinuxSwitch2BleManager? _bleManager;
+    private LinuxSwitch2UsbManager? _usbManager;
     private bool _running;
     private bool _disposed;
 
@@ -195,7 +196,12 @@ public sealed class BetterJoyLinuxEngine : IControllerUiHost, IDisposable
 
         Settings.SettingsPath = Path.Combine(JsonConfigProvider.DefaultConfigDirectory, "settings");
         RuntimeContext.ConfigProvider = _configProvider;
-        RuntimeContext.VirtualDeviceFilter = info => LinuxHidHotplugMonitor.IsBetterJoyVirtualHidraw(info.Path);
+        RuntimeContext.VirtualDeviceFilter = info =>
+            LinuxHidHotplugMonitor.IsBetterJoyVirtualHidraw(info.Path) ||
+            (_programConfig.UseHIDHide &&
+             info.BusType == BetterJoy.HIDApi.Native.BusType.USB &&
+             info.VendorId == Ns2Protocol.VendorId &&
+             (info.ProductId == Ns2Protocol.PidPro2 || info.ProductId == Ns2Protocol.PidGameCubeNso));
         _gamepadFactory = new LinuxVirtualGamepadFactory(_logger);
         RuntimeContext.GamepadFactory = _gamepadFactory;
         RuntimeContext.InputInjector = _injector;
@@ -228,6 +234,9 @@ public sealed class BetterJoyLinuxEngine : IControllerUiHost, IDisposable
         _bleManager = new LinuxSwitch2BleManager(_logger, _manager, this);
         _bleManager.Start();
 
+        _usbManager = new LinuxSwitch2UsbManager(_logger, _manager, this, () => _programConfig.UseHIDHide);
+        _usbManager.Start();
+
         if (!string.IsNullOrEmpty(_bleManager.AdapterMac))
         {
             try
@@ -246,6 +255,9 @@ public sealed class BetterJoyLinuxEngine : IControllerUiHost, IDisposable
     {
         if (!_running) return;
         _running = false;
+
+        _usbManager?.Dispose();
+        _usbManager = null;
 
         _bleManager?.Dispose();
         _bleManager = null;

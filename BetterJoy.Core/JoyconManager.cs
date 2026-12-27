@@ -420,7 +420,8 @@ public class JoyconManager
         catch (Exception e)
         {
             _logger?.Log($"[P{controller.PadId + 1}] Could not connect.", e);
-            if (controller.Path.StartsWith("ble://", StringComparison.OrdinalIgnoreCase))
+            if (controller.Path.StartsWith("ble://", StringComparison.OrdinalIgnoreCase) ||
+                controller.Path.StartsWith("usb://", StringComparison.OrdinalIgnoreCase))
             {
                 controller.StateChanged -= OnControllerStateChanged;
                 try { controller.Detach(); } catch { }
@@ -430,7 +431,9 @@ public class JoyconManager
         }
         finally
         {
-            if (attached || !controller.Path.StartsWith("ble://", StringComparison.OrdinalIgnoreCase))
+            if (attached ||
+                (!controller.Path.StartsWith("ble://", StringComparison.OrdinalIgnoreCase) &&
+                 !controller.Path.StartsWith("usb://", StringComparison.OrdinalIgnoreCase)))
             {
                 Controllers.Add(controller);
             }

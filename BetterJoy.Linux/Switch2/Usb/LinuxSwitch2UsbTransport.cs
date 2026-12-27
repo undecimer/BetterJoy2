@@ -23,8 +23,10 @@ public sealed class LinuxSwitch2UsbTransport : ISwitch2Transport
     private const int OutputReportBodySize = 0x2A;
 
     private readonly ILogger? _logger;
-    private readonly Device _device;
+    private readonly Device? _device;
     private readonly ushort _productId;
+    private readonly bool _directLibUsbMode;
+    private readonly LibUsbNative.Switch2UsbDeviceInfo _directUsbInfo;
     private readonly SemaphoreSlim _commandLock = new(1, 1);
     private readonly ConcurrentDictionary<byte, TaskCompletionSource<byte[]>> _pendingCommands = new();
     private readonly object _hidWriteLock = new();
@@ -32,6 +34,9 @@ public sealed class LinuxSwitch2UsbTransport : ISwitch2Transport
     private IntPtr _usbCtx;
     private IntPtr _usbHandle;
     private int _claimedInterface = -1;
+    private int _claimedHidInterface = -1;
+    private byte _intIn;
+    private byte _intOut;
     private byte _bulkOut;
     private byte _bulkIn;
     private bool _useHidCommands;
@@ -61,15 +66,32 @@ public sealed class LinuxSwitch2UsbTransport : ISwitch2Transport
         _logger = logger;
     }
 
+    internal LinuxSwitch2UsbTransport(LibUsbNative.Switch2UsbDeviceInfo usbInfo, ILogger? logger)
+    {
+        _device = null;
+        _productId = usbInfo.ProductId;
+        _directLibUsbMode = true;
+        _directUsbInfo = usbInfo;
+        _logger = logger;
+    }
+
     private void Log(string msg, LogLevel level = LogLevel.Debug) => _logger?.Log($"[LinuxUSB] {msg}", level);
 
     public async Task ConnectAsync(CancellationToken ct)
     {
         _cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
 
+        if (_directLibUsbMode)
+        {
+            OpenDirectLibUsb();
+        }
+
         if (_productId == Ns2Protocol.PidGameCubeNso)
         {
-            TryOpenCommandInterface(requireBulkIn: false);
+            if (!_directLibUsbMode)
+            {
+                TryOpenCommandInterface(requireBulkIn: false);
+            }
             _useHidCommands = _usbHandle == IntPtr.Zero || _bulkOut == 0;
             if (_useHidCommands)
             {
@@ -84,7 +106,10 @@ public sealed class LinuxSwitch2UsbTransport : ISwitch2Transport
         }
         else if (_productId == Ns2Protocol.PidPro2)
         {
-            TryOpenCommandInterface(requireBulkIn: true);
+            if (!_directLibUsbMode)
+            {
+                TryOpenCommandInterface(requireBulkIn: true);
+            }
             _useHidCommands = _usbHandle == IntPtr.Zero || _bulkOut == 0 || _bulkIn == 0;
             if (_useHidCommands)
             {
@@ -132,6 +157,69 @@ public sealed class LinuxSwitch2UsbTransport : ISwitch2Transport
         };
         _inputThread.Start();
         Log("Switch 2 USB link ready.");
+    }
+
+    private void OpenDirectLibUsb()
+    {
+        if (LibUsbNative.Init(out _usbCtx) != 0)
+        {
+            _usbCtx = IntPtr.Zero;
+            throw new InvalidOperationException("libusb_init failed.");
+        }
+
+        var handle = LibUsbNative.OpenDeviceByBusAddress(_usbCtx, _directUsbInfo.BusNumber, _directUsbInfo.DeviceAddress);
+        if (handle == IntPtr.Zero)
+        {
+            CloseUsb();
+            throw new InvalidOperationException(
+                $"libusb open failed for usb://{_directUsbInfo.SysfsName} (bus {_directUsbInfo.BusNumber} dev {_directUsbInfo.DeviceAddress}) — check udev rules.");
+        }
+
+        try
+        {
+            _ = LibUsbNative.SetAutoDetachKernelDriver(handle, 1);
+
+            // Detach usbhid from Interface 0 so raw /dev/hidraw*, /dev/input/event*, and /dev/input/js* vanish
+            // from Wine/Proton/Steam while BetterJoy2 owns the controller (audio interfaces 2 & 3 remain untouched).
+            var claimHid = LibUsbNative.ClaimInterface(handle, _directUsbInfo.HidInterfaceNumber);
+            if (claimHid != 0)
+            {
+                throw new InvalidOperationException(
+                    $"libusb_claim_interface({_directUsbInfo.HidInterfaceNumber}) failed ({claimHid}) on usb://{_directUsbInfo.SysfsName}.");
+            }
+
+            _usbHandle = handle;
+            _claimedHidInterface = _directUsbInfo.HidInterfaceNumber;
+            _intIn = _directUsbInfo.InterruptInEndpoint;
+            _intOut = _directUsbInfo.InterruptOutEndpoint;
+            Log($"HidHide (libusb): detached kernel usbhid from interface {_claimedHidInterface} (usb://{_directUsbInfo.SysfsName}) — physical controller hidden from Wine/Proton/Steam.", LogLevel.Info);
+
+            if (_directUsbInfo.VendorInterfaceNumber >= 0 && _directUsbInfo.BulkOutEndpoint != 0 &&
+                (_productId != Ns2Protocol.PidPro2 || _directUsbInfo.BulkInEndpoint != 0))
+            {
+                var claimVendor = LibUsbNative.ClaimInterface(handle, _directUsbInfo.VendorInterfaceNumber);
+                if (claimVendor == 0)
+                {
+                    _claimedInterface = _directUsbInfo.VendorInterfaceNumber;
+                    _bulkOut = _directUsbInfo.BulkOutEndpoint;
+                    _bulkIn = _directUsbInfo.BulkInEndpoint;
+                    Log($"Claimed vendor interface {_claimedInterface} (OUT=0x{_bulkOut:X2}, IN=0x{_bulkIn:X2}).", LogLevel.Info);
+                }
+                else
+                {
+                    Log($"libusb_claim_interface({_directUsbInfo.VendorInterfaceNumber}) failed ({claimVendor}); using HID output-report fallback.", LogLevel.Warning);
+                }
+            }
+        }
+        catch
+        {
+            if (_usbHandle == IntPtr.Zero)
+            {
+                LibUsbNative.Close(handle);
+            }
+            CloseUsb();
+            throw;
+        }
     }
 
     private void TryOpenCommandInterface(bool requireBulkIn)
@@ -210,7 +298,47 @@ public sealed class LinuxSwitch2UsbTransport : ISwitch2Transport
     {
         lock (_hidWriteLock)
         {
-            if (_disposed || !_device.IsValid) return;
+            if (_disposed) return;
+
+            if (_directLibUsbMode)
+            {
+                if (_usbHandle == IntPtr.Zero) return;
+                if (_intOut != 0)
+                {
+                    var ret = LibUsbNative.InterruptTransfer(
+                        _usbHandle,
+                        _intOut,
+                        ref MemoryMarshal.GetArrayDataReference(report),
+                        report.Length,
+                        out _,
+                        250);
+                    if (ret != 0)
+                    {
+                        throw new InvalidOperationException($"libusb interrupt OUT failed (ret={ret}).");
+                    }
+                }
+                else
+                {
+                    // HID SET_REPORT (bmRequestType=0x21, bRequest=0x09, wValue=Output(0x02)|reportId, wIndex=hidIface)
+                    var wValue = (ushort)(0x0200 | report[0]);
+                    var ret = LibUsbNative.ControlTransfer(
+                        _usbHandle,
+                        0x21,
+                        0x09,
+                        wValue,
+                        (ushort)_claimedHidInterface,
+                        ref MemoryMarshal.GetArrayDataReference(report),
+                        (ushort)report.Length,
+                        250);
+                    if (ret < 0)
+                    {
+                        throw new InvalidOperationException($"libusb control SET_REPORT failed (ret={ret}).");
+                    }
+                }
+                return;
+            }
+
+            if (_device is not { IsValid: true }) return;
             if (_device.Write(report, report.Length) <= 0)
             {
                 throw new InvalidOperationException("HID output-report write failed.");
@@ -224,15 +352,39 @@ public sealed class LinuxSwitch2UsbTransport : ISwitch2Transport
         while (!ct.IsCancellationRequested)
         {
             int read;
-            try
+            if (_directLibUsbMode)
             {
-                if (!_device.IsValid) break;
-                read = _device.ReadTimeout(buf, buf.Length, 100);
+                if (_usbHandle == IntPtr.Zero || _intIn == 0) break;
+                var ret = LibUsbNative.InterruptTransfer(
+                    _usbHandle,
+                    _intIn,
+                    ref MemoryMarshal.GetArrayDataReference(buf),
+                    buf.Length,
+                    out var transferred,
+                    100);
+                if (ret == -7 /* LIBUSB_ERROR_TIMEOUT */) continue;
+                if (ret != 0)
+                {
+                    if (!ct.IsCancellationRequested)
+                    {
+                        Log($"libusb interrupt IN failed ({ret}).");
+                    }
+                    break;
+                }
+                read = transferred;
             }
-            catch (Exception e)
+            else
             {
-                Log($"HID read failed: {e.Message}");
-                break;
+                try
+                {
+                    if (_device is not { IsValid: true }) break;
+                    read = _device.ReadTimeout(buf, buf.Length, 100);
+                }
+                catch (Exception e)
+                {
+                    Log($"HID read failed: {e.Message}");
+                    break;
+                }
             }
 
             if (read <= 0) continue;
@@ -448,7 +600,8 @@ public sealed class LinuxSwitch2UsbTransport : ISwitch2Transport
 
     public async Task ReinitializeUsbAudioAsync(CancellationToken ct)
     {
-        if (_disposed || _productId != Ns2Protocol.PidPro2 || (_useHidCommands && !_device.IsValid) || (!_useHidCommands && _usbHandle == IntPtr.Zero))
+        var hidReady = _directLibUsbMode ? _usbHandle != IntPtr.Zero : _device is { IsValid: true };
+        if (_disposed || _productId != Ns2Protocol.PidPro2 || (_useHidCommands && !hidReady) || (!_useHidCommands && _usbHandle == IntPtr.Zero))
         {
             return;
         }
@@ -489,6 +642,11 @@ public sealed class LinuxSwitch2UsbTransport : ISwitch2Transport
                 try { _ = LibUsbNative.ReleaseInterface(_usbHandle, _claimedInterface); } catch { }
                 _claimedInterface = -1;
             }
+            if (_claimedHidInterface >= 0)
+            {
+                try { _ = LibUsbNative.ReleaseInterface(_usbHandle, _claimedHidInterface); } catch { }
+                _claimedHidInterface = -1;
+            }
             try { LibUsbNative.Close(_usbHandle); } catch { }
             _usbHandle = IntPtr.Zero;
         }
@@ -506,7 +664,10 @@ public sealed class LinuxSwitch2UsbTransport : ISwitch2Transport
         _disposed = true;
         _cts?.Cancel();
         CloseUsb();
-        _device.Dispose();
+        if (!_directLibUsbMode)
+        {
+            _device?.Dispose();
+        }
         _commandLock.Dispose();
     }
 }
