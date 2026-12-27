@@ -134,5 +134,10 @@
   "win_start_tray_sub": "Minimitza BetterJoy2 a l'àrea de notificacions en iniciar",
   "win_start_boot": "Executa en Iniciar Windows",
   "win_start_boot_sub": "Inicia BetterJoy2 automàticament en iniciar sessió",
-  "about_comments": "Pont de comandaments Nintendo Switch 1 i Switch 2 per a Linux i Windows.\nAdmet Xbox 360, Switch Pro (Natiu), DualSense, DualShock 4, moviment DSU i àudio Pro 2."
+  "about_comments": "Pont de comandaments Nintendo Switch 1 i Switch 2 per a Linux i Windows.\nAdmet Xbox 360, Switch Pro (Natiu), DualSense, DualShock 4, moviment DSU i àudio Pro 2.",
+  "proton_banner_title": "Proton Wayland detectat ({0}) — Steam Input desactivat",
+  "proton_banner_body": "Els jocs només XInput poden ignorar el mode {0} mentre PROTON_ENABLE_WAYLAND=1 estigui actiu. Canvia a Xbox 360 si no es detecta el comandament.",
+  "btn_switch_x360": "Canviar a Xbox 360",
+  "btn_dismiss": "Descarta",
+  "toast_switched_x360": "Sortida virtual canviada a Xbox 360"
 }

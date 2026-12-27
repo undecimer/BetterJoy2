@@ -134,5 +134,10 @@
   "win_start_tray_sub": "启动时隐藏到通知区域",
   "win_start_boot": "开机自动运行",
   "win_start_boot_sub": "登录 Windows 时自动启动 BetterJoy2",
-  "about_comments": "适用于 Linux 和 Windows 的 Nintendo Switch 1 / 2 手柄桥接工具。\n支持 Xbox 360、原生 Switch Pro、DualSense、DualShock 4、DSU 体感及 Pro 2 音频。"
+  "about_comments": "适用于 Linux 和 Windows 的 Nintendo Switch 1 / 2 手柄桥接工具。\n支持 Xbox 360、原生 Switch Pro、DualSense、DualShock 4、DSU 体感及 Pro 2 音频。",
+  "proton_banner_title": "检测到 Proton Wayland ({0}) — Steam Input 已禁用",
+  "proton_banner_body": "启用 PROTON_ENABLE_WAYLAND=1 时，仅支持 XInput 的游戏可能会忽略 {0} 模式。如无法识别输入，请切换为 Xbox 360 模式。",
+  "btn_switch_x360": "切换为 Xbox 360",
+  "btn_dismiss": "忽略",
+  "toast_switched_x360": "已将虚拟输出切换为 Xbox 360"
 }

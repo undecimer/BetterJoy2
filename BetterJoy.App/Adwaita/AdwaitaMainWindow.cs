@@ -70,6 +70,14 @@ internal sealed class AdwaitaMainWindow
     private readonly Adw.ToastOverlay _toastOverlay;
     private readonly Adw.ViewStack _viewStack;
     private readonly Adw.Banner _rulesBanner;
+    private readonly Gtk.Revealer _protonRevealer;
+    private readonly Gtk.Label _protonBannerTitle;
+    private readonly Gtk.Label _protonBannerBody;
+    private readonly Gtk.Button _protonSwitchBtn;
+    private readonly Gtk.Button _protonDismissBtn;
+    private readonly HashSet<string> _dismissedProtonGames = new(StringComparer.OrdinalIgnoreCase);
+    private string? _activeProtonWarningGame;
+    private static bool _bannerCssRegistered;
     private readonly Gtk.Button _pairButton;
     private readonly Gtk.MenuButton _menuButton;
     private readonly Adw.ViewStackPage _controllersStackPage;
@@ -176,6 +184,61 @@ internal sealed class AdwaitaMainWindow
         _rulesBanner.SetRevealed(false);
         _rulesBanner.OnButtonClicked += (_, _) => _ = TriggerUpdateRulesAsync();
         toolbarView.AddTopBar(_rulesBanner);
+
+        // Proton Wayland / PROTON_NO_STEAMINPUT compatibility disclaimer banner
+        EnsureBannerCss();
+        _protonRevealer = Gtk.Revealer.New();
+        _protonRevealer.SetTransitionType(Gtk.RevealerTransitionType.SlideDown);
+        _protonRevealer.SetRevealChild(false);
+
+        var protonBox = Gtk.Box.New(Gtk.Orientation.Horizontal, 10);
+        protonBox.AddCssClass("bj-warn-banner");
+
+        var protonIcon = Gtk.Image.NewFromIconName("dialog-warning-symbolic");
+        protonIcon.AddCssClass("warning");
+        protonIcon.SetValign(Gtk.Align.Center);
+        protonBox.Append(protonIcon);
+
+        var protonTextBox = Gtk.Box.New(Gtk.Orientation.Vertical, 2);
+        protonTextBox.SetHexpand(true);
+        protonTextBox.SetValign(Gtk.Align.Center);
+
+        _protonBannerTitle = Gtk.Label.New(string.Empty);
+        _protonBannerTitle.SetXalign(0f);
+        _protonBannerTitle.SetWrap(true);
+        _protonBannerTitle.AddCssClass("heading");
+        protonTextBox.Append(_protonBannerTitle);
+
+        _protonBannerBody = Gtk.Label.New(string.Empty);
+        _protonBannerBody.SetXalign(0f);
+        _protonBannerBody.SetWrap(true);
+        _protonBannerBody.AddCssClass("caption");
+        _protonBannerBody.AddCssClass("dim-label");
+        protonTextBox.Append(_protonBannerBody);
+        protonBox.Append(protonTextBox);
+
+        _protonSwitchBtn = Gtk.Button.NewWithLabel(L.T("btn_switch_x360"));
+        _protonSwitchBtn.AddCssClass("suggested-action");
+        _protonSwitchBtn.SetValign(Gtk.Align.Center);
+        _protonSwitchBtn.OnClicked += (_, _) => _ = TriggerSwitchToXbox360Async();
+        protonBox.Append(_protonSwitchBtn);
+
+        _protonDismissBtn = Gtk.Button.NewFromIconName("window-close-symbolic");
+        _protonDismissBtn.AddCssClass("flat");
+        _protonDismissBtn.SetTooltipText(L.T("btn_dismiss"));
+        _protonDismissBtn.SetValign(Gtk.Align.Center);
+        _protonDismissBtn.OnClicked += (_, _) =>
+        {
+            if (!string.IsNullOrWhiteSpace(_activeProtonWarningGame))
+            {
+                _dismissedProtonGames.Add(_activeProtonWarningGame);
+            }
+            _protonRevealer.SetRevealChild(false);
+        };
+        protonBox.Append(_protonDismissBtn);
+
+        _protonRevealer.SetChild(protonBox);
+        toolbarView.AddTopBar(_protonRevealer);
 
         // Build Pages
         var controllersPage = BuildControllersPage(
@@ -786,6 +849,8 @@ internal sealed class AdwaitaMainWindow
 
             _rulesBanner.SetTitle(L.T("rules_banner_title"));
             _rulesBanner.SetButtonLabel(L.T("btn_update_rules"));
+            _protonSwitchBtn.SetLabel(L.T("btn_switch_x360"));
+            _protonDismissBtn.SetTooltipText(L.T("btn_dismiss"));
 
             _controllersStackPage.SetTitle(L.T("tab_controllers"));
             _settingsStackPage.SetTitle(L.T("tab_settings"));
@@ -868,6 +933,8 @@ internal sealed class AdwaitaMainWindow
         {
             _rulesBanner.SetTitle(status.SystemRulesSummary);
         }
+
+        UpdateProtonCompatBanner(status);
 
         var groups = ControllerDisplayGroup.Group(status.Controllers);
         var count = status.Controllers.Count;
@@ -1232,6 +1299,77 @@ internal sealed class AdwaitaMainWindow
             _lastCardsSignature = string.Empty;
             ShowToast(ok ? L.T("toast_rules_updated") : message);
         });
+    }
+
+    private void UpdateProtonCompatBanner(EngineStatusSnapshot status)
+    {
+        _activeProtonWarningGame = status.ProtonCompatWarningGame;
+        var shouldShow = !string.IsNullOrWhiteSpace(status.ProtonCompatWarningGame)
+            && !_dismissedProtonGames.Contains(status.ProtonCompatWarningGame);
+
+        if (shouldShow)
+        {
+            var modeLabel = ControllerDisplayItem.FormatModeList(status.ProtonCompatWarningMode);
+            _protonBannerTitle.SetText(L.F("proton_banner_title", status.ProtonCompatWarningGame!));
+            _protonBannerBody.SetText(L.F("proton_banner_body", modeLabel));
+        }
+
+        _protonRevealer.SetRevealChild(shouldShow);
+    }
+
+    private async Task TriggerSwitchToXbox360Async()
+    {
+        await _session.SetConfigAsync("OutputMode", "xbox360").ConfigureAwait(false);
+
+        var controllers = _session.LastStatus?.Controllers;
+        if (controllers != null)
+        {
+            foreach (var c in controllers)
+            {
+                if (c.OutputModeOverride is string ov &&
+                    (string.Equals(ov, "dualsense", StringComparison.OrdinalIgnoreCase)
+                     || string.Equals(ov, "ds4", StringComparison.OrdinalIgnoreCase)
+                     || string.Equals(ov, "switchpro", StringComparison.OrdinalIgnoreCase)))
+                {
+                    await _session.SetControllerModeAsync(c.Path, "default").ConfigureAwait(false);
+                }
+            }
+        }
+
+        PostToMain(() =>
+        {
+            var prev = _loadingConfig;
+            _loadingConfig = true;
+            try
+            {
+                _globalOutputRow.SetSelected(0);
+            }
+            finally
+            {
+                _loadingConfig = prev;
+            }
+            _lastCardsSignature = string.Empty;
+            _protonRevealer.SetRevealChild(false);
+            ShowToast(L.T("toast_switched_x360"));
+        });
+
+        await _session.RefreshStatusAsync().ConfigureAwait(false);
+    }
+
+    private static void EnsureBannerCss()
+    {
+        if (_bannerCssRegistered) return;
+        var display = Gdk.Display.GetDefault();
+        if (display == null) return;
+
+        var provider = Gtk.CssProvider.New();
+        provider.LoadFromString(
+            ".bj-warn-banner { " +
+            "background-color: alpha(@warning_bg_color, 0.20); " +
+            "border-bottom: 1px solid alpha(@warning_bg_color, 0.45); " +
+            "padding: 8px 14px; }");
+        Gtk.StyleContext.AddProviderForDisplay(display, provider, Gtk.Constants.STYLE_PROVIDER_PRIORITY_APPLICATION);
+        _bannerCssRegistered = true;
     }
 
     private void ShowAboutDialog()

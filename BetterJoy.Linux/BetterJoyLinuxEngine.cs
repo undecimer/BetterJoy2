@@ -65,7 +65,9 @@ public sealed record EngineStatusSnapshot(
     int RequiredUdevRulesVersion = LinuxSystemSetup.CurrentUdevRulesVersion,
     bool UinputAccessible = true,
     bool UhidAccessible = true,
-    string? SystemRulesSummary = null);
+    string? SystemRulesSummary = null,
+    string? ProtonCompatWarningGame = null,
+    string? ProtonCompatWarningMode = null);
 
 public sealed record LogLine(DateTime Timestamp, string Level, string Message);
 
@@ -318,6 +320,7 @@ public sealed class BetterJoyLinuxEngine : IControllerUiHost, IDisposable
         }
 
         var rules = LinuxSystemSetup.CheckStatus();
+        var protonWarning = LinuxProtonCompatDetector.DetectActiveConflict(list);
 
         return new EngineStatusSnapshot(
             Version: VersionString,
@@ -332,7 +335,9 @@ public sealed class BetterJoyLinuxEngine : IControllerUiHost, IDisposable
             RequiredUdevRulesVersion: rules.RequiredRulesVersion,
             UinputAccessible: rules.UinputAccessible,
             UhidAccessible: rules.UhidAccessible,
-            SystemRulesSummary: rules.Summary);
+            SystemRulesSummary: rules.Summary,
+            ProtonCompatWarningGame: protonWarning?.GameName,
+            ProtonCompatWarningMode: protonWarning?.AffectedModes);
     }
 
     public SystemRulesStatus RefreshVirtualControllersAfterRulesUpdate()

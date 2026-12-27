@@ -134,5 +134,10 @@
   "win_start_tray_sub": "Réduit BetterJoy2 dans la zone de notification au lancement",
   "win_start_boot": "Lancer au démarrage de Windows",
   "win_start_boot_sub": "Démarre BetterJoy2 automatiquement à la connexion",
-  "about_comments": "Pont de manettes Nintendo Switch 1 et Switch 2 pour Linux et Windows.\nPrend en charge Xbox 360, Switch Pro (natif), DualSense, DualShock 4, DSU et audio Pro 2."
+  "about_comments": "Pont de manettes Nintendo Switch 1 et Switch 2 pour Linux et Windows.\nPrend en charge Xbox 360, Switch Pro (natif), DualSense, DualShock 4, DSU et audio Pro 2.",
+  "proton_banner_title": "Proton Wayland détecté ({0}) — Steam Input désactivé",
+  "proton_banner_body": "Les jeux XInput uniquement peuvent ignorer le mode {0} tant que PROTON_ENABLE_WAYLAND=1 est actif. Passez en Xbox 360 si la manette n'est pas détectée.",
+  "btn_switch_x360": "Passer en Xbox 360",
+  "btn_dismiss": "Ignorer",
+  "toast_switched_x360": "Sortie virtuelle passée en Xbox 360"
 }

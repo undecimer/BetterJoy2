@@ -134,5 +134,10 @@
   "win_start_tray_sub": "Minimize BetterJoy2 to the notification area at launch",
   "win_start_boot": "Run on Windows Startup",
   "win_start_boot_sub": "Automatically start BetterJoy2 when signing in",
-  "about_comments": "Nintendo Switch 1 & Switch 2 controller bridge for Linux and Windows.\nSupports Xbox 360, Switch Pro (Native), DualSense, DualShock 4, DSU motion, and Pro 2 audio."
+  "about_comments": "Nintendo Switch 1 & Switch 2 controller bridge for Linux and Windows.\nSupports Xbox 360, Switch Pro (Native), DualSense, DualShock 4, DSU motion, and Pro 2 audio.",
+  "proton_banner_title": "Proton Wayland detected ({0}) — Steam Input disabled",
+  "proton_banner_body": "XInput-only games may ignore {0} mode while PROTON_ENABLE_WAYLAND=1 is active. Switch to Xbox 360 mode if inputs aren't detected.",
+  "btn_switch_x360": "Switch to Xbox 360",
+  "btn_dismiss": "Dismiss",
+  "toast_switched_x360": "Switched virtual output to Xbox 360"
 }

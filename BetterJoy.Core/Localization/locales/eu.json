@@ -134,5 +134,10 @@
   "win_start_tray_sub": "Txikitu BetterJoy2 jakinarazpen eremura abiaraztean",
   "win_start_boot": "Exekutatu Windows Abiaraztean",
   "win_start_boot_sub": "Abiarazi BetterJoy2 automatikoki saioa hastean",
-  "about_comments": "Linux eta Windows-erako Nintendo Switch 1 eta Switch 2 aginte zubia.\nXbox 360, Switch Pro (Jatorrizkoa), DualSense, DualShock 4, DSU mugimendua eta Pro 2 audioa onartzen ditu."
+  "about_comments": "Linux eta Windows-erako Nintendo Switch 1 eta Switch 2 aginte zubia.\nXbox 360, Switch Pro (Jatorrizkoa), DualSense, DualShock 4, DSU mugimendua eta Pro 2 audioa onartzen ditu.",
+  "proton_banner_title": "Proton Wayland hauteman da ({0}) — Steam Input desgaituta",
+  "proton_banner_body": "XInput soilik erabiltzen duten jokoek {0} modua bazter dezakete PROTON_ENABLE_WAYLAND=1 aktibo dagoenean. Aldatu Xbox 360 modura sarrerarik hautematen ez bada.",
+  "btn_switch_x360": "Aldatu Xbox 360ra",
+  "btn_dismiss": "Baztertu",
+  "toast_switched_x360": "Irteera birtuala Xbox 360ra aldatu da"
 }

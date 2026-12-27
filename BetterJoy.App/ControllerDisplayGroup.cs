@@ -51,6 +51,23 @@ public sealed record ControllerDisplayItem(
         var players = playerCount == 1 ? L.T("count_player_one") : L.F("count_player_many", playerCount);
         return deviceCount != playerCount ? $"{players} {L.F("count_devices", deviceCount)}" : players;
     }
+
+    public static string FormatModeList(string? rawModes)
+    {
+        if (string.IsNullOrWhiteSpace(rawModes))
+        {
+            return "DualSense / DS4 / Switch Pro";
+        }
+
+        var parts = rawModes
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(L.ModeShortLabel)
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        return parts.Length > 0 ? string.Join(" / ", parts) : "DualSense / DS4 / Switch Pro";
+    }
 }
 
 /// <summary>

@@ -134,5 +134,10 @@
   "win_start_tray_sub": "Сворачивать BetterJoy2 в область уведомлений при запуске",
   "win_start_boot": "Запускать вместе с Windows",
   "win_start_boot_sub": "Автоматически запускать BetterJoy2 при входе в систему",
-  "about_comments": "Мост контроллеров Nintendo Switch 1 и Switch 2 для Linux и Windows.\nПоддерживает Xbox 360, Switch Pro (нативный), DualSense, DualShock 4, DSU-движение и аудио Pro 2."
+  "about_comments": "Мост контроллеров Nintendo Switch 1 и Switch 2 для Linux и Windows.\nПоддерживает Xbox 360, Switch Pro (нативный), DualSense, DualShock 4, DSU-движение и аудио Pro 2.",
+  "proton_banner_title": "Обнаружен Proton Wayland ({0}) — Steam Input отключён",
+  "proton_banner_body": "Игры с поддержкой только XInput могут игнорировать режим {0}, пока активен PROTON_ENABLE_WAYLAND=1. Переключитесь на Xbox 360, если ввод не определяется.",
+  "btn_switch_x360": "Переключить на Xbox 360",
+  "btn_dismiss": "Скрыть",
+  "toast_switched_x360": "Виртуальный вывод переключён на Xbox 360"
 }

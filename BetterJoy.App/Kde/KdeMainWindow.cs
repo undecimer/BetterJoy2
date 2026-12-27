@@ -95,6 +95,13 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
     private readonly TextBlock _rulesBannerTitle;
     private readonly TextBlock _rulesBannerText;
     private readonly Button _updateRulesButton;
+    private readonly Border _protonBanner;
+    private readonly TextBlock _protonBannerTitle;
+    private readonly TextBlock _protonBannerBody;
+    private readonly Button _protonSwitchBtn;
+    private readonly Button _protonDismissBtn;
+    private readonly HashSet<string> _dismissedProtonGames = new(StringComparer.OrdinalIgnoreCase);
+    private string? _activeProtonWarningGame;
 
     // Pages
     private readonly Control _controllersPage;
@@ -297,6 +304,10 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
         headerBar.Child = headerRow;
         rightGrid.Children.Add(headerBar);
 
+        // Banners stack (udev rules + Proton Wayland compatibility warning)
+        var bannersStack = new StackPanel();
+        Grid.SetRow(bannersStack, 1);
+
         // Kirigami.InlineMessage style amber rules banner
         _rulesBanner = new Border
         {
@@ -308,7 +319,6 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
             BorderBrush = new SolidColorBrush(Color.Parse("#D97706")),
             BorderThickness = new Thickness(1)
         };
-        Grid.SetRow(_rulesBanner, 1);
         var bannerGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         var bannerStack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
         _rulesBannerTitle = new TextBlock
@@ -343,7 +353,70 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
         _updateRulesButton.Click += async (_, _) => await TriggerUpdateRulesAsync();
         bannerGrid.Children.Add(_updateRulesButton);
         _rulesBanner.Child = bannerGrid;
-        rightGrid.Children.Add(_rulesBanner);
+        bannersStack.Children.Add(_rulesBanner);
+
+        // Proton Wayland / PROTON_NO_STEAMINPUT compatibility disclaimer banner
+        _protonBanner = new Border
+        {
+            IsVisible = false,
+            Margin = new Thickness(20, 12, 20, 0),
+            Padding = new Thickness(14, 10),
+            CornerRadius = new CornerRadius(6),
+            Background = new SolidColorBrush(Color.Parse(_palette.IsDark ? "#332814" : "#FEF3C7")),
+            BorderBrush = new SolidColorBrush(Color.Parse("#D97706")),
+            BorderThickness = new Thickness(1)
+        };
+        var protonGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
+        var protonTextStack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        _protonBannerTitle = new TextBlock
+        {
+            FontWeight = FontWeight.SemiBold,
+            FontSize = 12.5,
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = new SolidColorBrush(Color.Parse(_palette.IsDark ? "#FCD34D" : "#92400E"))
+        };
+        protonTextStack.Children.Add(_protonBannerTitle);
+        _protonBannerBody = new TextBlock
+        {
+            FontSize = 11.5,
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = new SolidColorBrush(Color.Parse(_palette.IsDark ? "#FDE68A" : "#78350F"))
+        };
+        protonTextStack.Children.Add(_protonBannerBody);
+        protonGrid.Children.Add(protonTextStack);
+
+        _protonSwitchBtn = new Button
+        {
+            Content = L.T("btn_switch_x360"),
+            Background = new SolidColorBrush(Color.Parse("#D97706")),
+            Foreground = new SolidColorBrush(Colors.White),
+            FontWeight = FontWeight.SemiBold,
+            CornerRadius = new CornerRadius(5),
+            Padding = new Thickness(12, 6),
+            Margin = new Thickness(12, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Grid.SetColumn(_protonSwitchBtn, 1);
+        _protonSwitchBtn.Click += async (_, _) => await TriggerSwitchToXbox360Async();
+        protonGrid.Children.Add(_protonSwitchBtn);
+
+        _protonDismissBtn = CreateBreezeButton(L.T("btn_dismiss"));
+        _protonDismissBtn.Margin = new Thickness(8, 0, 0, 0);
+        _protonDismissBtn.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(_protonDismissBtn, 2);
+        _protonDismissBtn.Click += (_, _) =>
+        {
+            if (!string.IsNullOrWhiteSpace(_activeProtonWarningGame))
+            {
+                _dismissedProtonGames.Add(_activeProtonWarningGame);
+            }
+            _protonBanner.IsVisible = false;
+        };
+        protonGrid.Children.Add(_protonDismissBtn);
+        _protonBanner.Child = protonGrid;
+        bannersStack.Children.Add(_protonBanner);
+
+        rightGrid.Children.Add(bannersStack);
 
         // Page host
         var pageHost = new Grid { Margin = new Thickness(20, 16, 20, 18) };
@@ -904,6 +977,8 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
             _doctorHeaderBtn.Content = L.T("btn_doctor");
             _rulesBannerTitle.Text = L.T("rules_banner_title");
             _updateRulesButton.Content = L.T("btn_update_rules");
+            _protonSwitchBtn.Content = L.T("btn_switch_x360");
+            _protonDismissBtn.Content = L.T("btn_dismiss");
             _connectedTitleText.Text = L.T("label_connected");
             _emptyTitleText.Text = L.T("empty_title");
             _emptyDescText.Text = L.T("empty_desc");
@@ -941,6 +1016,17 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
 
         _rulesBanner.IsVisible = !status.SystemRulesUpToDate;
         _rulesBannerText.Text = status.SystemRulesSummary ?? string.Empty;
+
+        _activeProtonWarningGame = status.ProtonCompatWarningGame;
+        var showProton = !string.IsNullOrWhiteSpace(status.ProtonCompatWarningGame)
+            && !_dismissedProtonGames.Contains(status.ProtonCompatWarningGame);
+        if (showProton)
+        {
+            var modeLabel = ControllerDisplayItem.FormatModeList(status.ProtonCompatWarningMode);
+            _protonBannerTitle.Text = L.F("proton_banner_title", status.ProtonCompatWarningGame!);
+            _protonBannerBody.Text = L.F("proton_banner_body", modeLabel);
+        }
+        _protonBanner.IsVisible = showProton;
 
         var groups = ControllerDisplayGroup.Group(status.Controllers);
         var count = status.Controllers.Count;
@@ -1236,6 +1322,47 @@ internal sealed class KdeMainWindow : Window, IBetterJoyDesktopWindow
             _updateRulesButton.IsEnabled = true;
             _updateRulesButton.Content = L.T("btn_update_rules");
             _lastCardsSignature = string.Empty;
+        }
+    }
+
+    private async Task TriggerSwitchToXbox360Async()
+    {
+        _protonSwitchBtn.IsEnabled = false;
+        try
+        {
+            await _session.SetConfigAsync("OutputMode", "xbox360");
+            var controllers = _session.LastStatus?.Controllers;
+            if (controllers != null)
+            {
+                foreach (var c in controllers)
+                {
+                    if (c.OutputModeOverride is string ov &&
+                        (string.Equals(ov, "dualsense", StringComparison.OrdinalIgnoreCase)
+                         || string.Equals(ov, "ds4", StringComparison.OrdinalIgnoreCase)
+                         || string.Equals(ov, "switchpro", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        await _session.SetControllerModeAsync(c.Path, "default");
+                    }
+                }
+            }
+
+            var prev = _loadingConfig;
+            _loadingConfig = true;
+            try
+            {
+                SelectComboByTag(_globalOutputCombo, "xbox360");
+            }
+            finally
+            {
+                _loadingConfig = prev;
+            }
+            _lastCardsSignature = string.Empty;
+            _protonBanner.IsVisible = false;
+            await _session.RefreshStatusAsync();
+        }
+        finally
+        {
+            _protonSwitchBtn.IsEnabled = true;
         }
     }
 

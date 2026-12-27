@@ -48,6 +48,9 @@ public sealed partial class MainWindow : Window, IBetterJoyDesktopWindow
     private bool _closeDialogOpen;
     private bool _pairing;
     private readonly HashSet<string> _expandedKeys = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _dismissedProtonGames = new(StringComparer.OrdinalIgnoreCase);
+    private string? _activeProtonWarningGame;
+    private EngineStatusSnapshot? _lastStatus;
     private readonly Action _langChangedHandler;
 
     public bool ForceQuit { get; set; }
@@ -240,8 +243,20 @@ public sealed partial class MainWindow : Window, IBetterJoyDesktopWindow
         var groups = ControllerDisplayGroup.Group(status.Controllers);
         ControllerCountText.Text = ControllerDisplayItem.FormatPlayerCount(groups.Count, status.Controllers.Count);
 
+        _lastStatus = status;
         SystemRulesBanner.IsVisible = !status.SystemRulesUpToDate;
         SystemRulesBannerText.Text = status.SystemRulesSummary ?? string.Empty;
+
+        _activeProtonWarningGame = status.ProtonCompatWarningGame;
+        var showProton = !string.IsNullOrWhiteSpace(status.ProtonCompatWarningGame)
+            && !_dismissedProtonGames.Contains(status.ProtonCompatWarningGame);
+        if (showProton)
+        {
+            var modeLabel = ControllerDisplayItem.FormatModeList(status.ProtonCompatWarningMode);
+            ProtonBannerTitle.Text = L.F("proton_banner_title", status.ProtonCompatWarningGame!);
+            ProtonBannerBody.Text = L.F("proton_banner_body", modeLabel);
+        }
+        ProtonCompatBanner.IsVisible = showProton;
 
         EmptyStatePanel.IsVisible = groups.Count == 0;
         RefreshGyroTargetOptions(status.Controllers);
@@ -790,6 +805,8 @@ public sealed partial class MainWindow : Window, IBetterJoyDesktopWindow
             SettingsToggle.Content = L.T("tab_settings");
             RulesBannerTitle.Text = L.T("rules_banner_title");
             UpdateRulesButton.Content = L.T("btn_update_rules");
+            ProtonSwitchX360Button.Content = L.T("btn_switch_x360");
+            ProtonDismissButton.Content = L.T("btn_dismiss");
             ConnectedTitleText.Text = L.T("label_connected");
             EmptyTitleText.Text = L.T("empty_title");
             EmptyDescText.Text = L.T("empty_desc");
@@ -963,6 +980,57 @@ public sealed partial class MainWindow : Window, IBetterJoyDesktopWindow
         if (_loadingConfig || CmbGyroTarget.SelectedItem is not ComboBoxItem item || item.Tag is not string target) return;
         _configuredGyroTarget = target;
         await SetConfigAsync("GyroTarget", target);
+    }
+
+    private async void OnSwitchToXbox360Clicked(object? sender, RoutedEventArgs e)
+    {
+        ProtonSwitchX360Button.IsEnabled = false;
+        try
+        {
+            await SetConfigAsync("OutputMode", "xbox360");
+            var controllers = _lastStatus?.Controllers;
+            if (controllers != null)
+            {
+                foreach (var c in controllers)
+                {
+                    if (c.OutputModeOverride is string ov &&
+                        (string.Equals(ov, "dualsense", StringComparison.OrdinalIgnoreCase)
+                         || string.Equals(ov, "ds4", StringComparison.OrdinalIgnoreCase)
+                         || string.Equals(ov, "switchpro", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        await SetControllerModeAsync(c.Path, "default");
+                    }
+                }
+            }
+
+            var prev = _loadingConfig;
+            _loadingConfig = true;
+            try
+            {
+                SelectComboByTag(CmbGlobalOutputMode, "xbox360");
+            }
+            finally
+            {
+                _loadingConfig = prev;
+            }
+            _lastCardsSignature = string.Empty;
+            ProtonCompatBanner.IsVisible = false;
+            AppendLog(L.T("toast_switched_x360"));
+            await RefreshStatusAsync();
+        }
+        finally
+        {
+            ProtonSwitchX360Button.IsEnabled = true;
+        }
+    }
+
+    private void OnDismissProtonBannerClicked(object? sender, RoutedEventArgs e)
+    {
+        if (!string.IsNullOrWhiteSpace(_activeProtonWarningGame))
+        {
+            _dismissedProtonGames.Add(_activeProtonWarningGame);
+        }
+        ProtonCompatBanner.IsVisible = false;
     }
 
     private async Task SetConfigAsync(string key, string value)

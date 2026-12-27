@@ -80,34 +80,69 @@
             </Grid>
         </Border>
 
-        <!-- System Rules Upgrade Banner -->
-        <Border x:Name="SystemRulesBanner"
-                Grid.Row="1"
-                IsVisible="False"
-                CornerRadius="12"
-                Padding="14,10"
-                Margin="0,0,0,14"
-                Background="#2A2113"
-                BorderBrush="#7C581A"
-                BorderThickness="1">
-            <Grid ColumnDefinitions="*,Auto">
-                <StackPanel Spacing="2" VerticalAlignment="Center">
-                    <TextBlock x:Name="RulesBannerTitle" Text="System Rules Update Available" FontSize="12.5" FontWeight="SemiBold" Foreground="#FCD34D" />
-                    <TextBlock x:Name="SystemRulesBannerText" FontSize="11.5" Foreground="#FDE68A" TextWrapping="Wrap" />
-                </StackPanel>
-                <Button x:Name="UpdateRulesButton"
-                        Grid.Column="1"
-                        Content="Update System Rules"
-                        Margin="12,0,0,0"
-                        VerticalAlignment="Center"
-                        Background="#D97706"
-                        Foreground="White"
-                        FontWeight="SemiBold"
-                        CornerRadius="8"
-                        Padding="12,6"
-                        Click="OnUpdateSystemRulesClicked" />
-            </Grid>
-        </Border>
+        <!-- Banners (System Rules + Proton Wayland Compat Warning) -->
+        <StackPanel Grid.Row="1">
+            <Border x:Name="SystemRulesBanner"
+                    IsVisible="False"
+                    CornerRadius="12"
+                    Padding="14,10"
+                    Margin="0,0,0,14"
+                    Background="#2A2113"
+                    BorderBrush="#7C581A"
+                    BorderThickness="1">
+                <Grid ColumnDefinitions="*,Auto">
+                    <StackPanel Spacing="2" VerticalAlignment="Center">
+                        <TextBlock x:Name="RulesBannerTitle" Text="System Rules Update Available" FontSize="12.5" FontWeight="SemiBold" Foreground="#FCD34D" />
+                        <TextBlock x:Name="SystemRulesBannerText" FontSize="11.5" Foreground="#FDE68A" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <Button x:Name="UpdateRulesButton"
+                            Grid.Column="1"
+                            Content="Update System Rules"
+                            Margin="12,0,0,0"
+                            VerticalAlignment="Center"
+                            Background="#D97706"
+                            Foreground="White"
+                            FontWeight="SemiBold"
+                            CornerRadius="8"
+                            Padding="12,6"
+                            Click="OnUpdateSystemRulesClicked" />
+                </Grid>
+            </Border>
+
+            <Border x:Name="ProtonCompatBanner"
+                    IsVisible="False"
+                    CornerRadius="12"
+                    Padding="14,10"
+                    Margin="0,0,0,14"
+                    Background="#2A2113"
+                    BorderBrush="#7C581A"
+                    BorderThickness="1">
+                <Grid ColumnDefinitions="*,Auto,Auto">
+                    <StackPanel Spacing="2" VerticalAlignment="Center">
+                        <TextBlock x:Name="ProtonBannerTitle" FontSize="12.5" FontWeight="SemiBold" Foreground="#FCD34D" TextWrapping="Wrap" />
+                        <TextBlock x:Name="ProtonBannerBody" FontSize="11.5" Foreground="#FDE68A" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <Button x:Name="ProtonSwitchX360Button"
+                            Grid.Column="1"
+                            Content="Switch to Xbox 360"
+                            Margin="12,0,0,0"
+                            VerticalAlignment="Center"
+                            Background="#D97706"
+                            Foreground="White"
+                            FontWeight="SemiBold"
+                            CornerRadius="8"
+                            Padding="12,6"
+                            Click="OnSwitchToXbox360Clicked" />
+                    <Button x:Name="ProtonDismissButton"
+                            Grid.Column="2"
+                            Classes="ghost"
+                            Content="Dismiss"
+                            Margin="8,0,0,0"
+                            VerticalAlignment="Center"
+                            Click="OnDismissProtonBannerClicked" />
+                </Grid>
+            </Border>
+        </StackPanel>
 
         <!-- Main Area: Controllers + optional Settings side panel -->
         <Grid Grid.Row="2" ColumnDefinitions="*,Auto" Margin="0,0,0,14">
