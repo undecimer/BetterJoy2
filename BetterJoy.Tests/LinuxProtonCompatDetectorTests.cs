@@ -137,7 +137,7 @@ public class LinuxProtonCompatDetectorTests
     public void EngineStatusSnapshot_JsonRoundTripAndBackwardCompat()
     {
         var snapshot = new EngineStatusSnapshot(
-            Version: "v9.0.0-rc.2",
+            Version: "v9.0.0-rc.3",
             Running: true,
             MotionServerRunning: true,
             MotionServerEndpoint: "127.0.0.1:26760",
@@ -157,7 +157,7 @@ public class LinuxProtonCompatDetectorTests
         // Older daemon JSON without the two new optional fields must deserialize cleanly.
         const string legacyJson = """
         {
-          "Version": "v9.0.0-rc.2",
+          "Version": "v9.0.0-rc.3",
           "Running": true,
           "MotionServerRunning": false,
           "MotionServerEndpoint": "127.0.0.1:26760",

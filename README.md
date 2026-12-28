@@ -2,8 +2,33 @@
   <img src="title.png">
 </p>
 
-# BetterJoy2 v9.0.0 RC1
-#### What's new in BetterJoy2 (v9.0.0 RC1)
+# BetterJoy2 v9.0.0 RC3
+
+#### What's new in v9.0.0 RC3
+- **True Linux USB-C HidHide & Zombie Slot Fix:** Claims Switch 2 USB Interface 0 directly via `libusb` (`SetAutoDetachKernelDriver`) when `UseHidHide` is enabled so Wine/Proton/Steam never see duplicate raw `/dev/hidraw*`, `/dev/input/event*`, or `/dev/input/js*` nodes while leaving USB-C audio interfaces untouched. `Switch2Device.Detach()` now unconditionally unsubscribes transport events and tears down virtual gamepads so zombie slots never linger.
+- **Complete Sony DualSense & DualShock 4 UHID Descriptors (Linux):** Authentic USB HID report descriptors on `/dev/uhid` exposing full axes, hat switch, and buttons.
+- **Proton Wayland / `PROTON_NO_STEAMINPUT` Compatibility Banner:** Detects running Wine/Proton games with `PROTON_ENABLE_WAYLAND=1`, `PROTON_USE_WAYLAND=1`, or `PROTON_NO_STEAMINPUT=1` (unless `PROTON_DISABLE_HIDRAW`/`PROTON_PREFER_SDL`/`PROTON_USE_SDL` is set) while a controller is in `DualSense`, `DS4`, or `Switch Pro` mode. Shows a localized, dismissible banner in all 3 Linux UIs with a 1-click **Switch to Xbox 360** button.
+- **Self-Healing Tray, Single-Instance Wake-Up & Quick Settings Quit:**
+  - `LinuxStatusNotifierTray` watches D-Bus `NameOwnerChanged` / `StatusNotifierHostRegistered` signals plus an 8 s watchdog so the tray icon automatically recovers after GNOME `appindicatorsupport` reloads.
+  - Launching `betterjoy-gui` when an instance is already running wakes and focuses the existing window via IPC `ui.show` instead of spawning a duplicate window (`--allow-multiple` to bypass).
+  - Hiding to tray gracefully minimizes to the dock when no StatusNotifier host is active so the app never disappears invisibly.
+  - Explicit **Quit** in `Daemon IPC` mode sends IPC `shutdown` to close the owning process, plus new **`betterjoy quit`** CLI command and localized **Quit BetterJoy2** actions in the GNOME Quick Settings extension and KDE Plasma 6 applet.
+- **Cross-Platform BLE Auto-Discovery Toggle & Passive Monitoring:**
+  - New `AutoDiscoverSwitch2Ble` setting (**ON by default** on both Linux and Windows) plus a **Pair Switch 2** button on **both** platforms (header & tray menu on Windows WinUI 3 Fluent).
+  - Linux background scanner upgrades to BlueZ **`org.bluez.AdvertisementMonitor1`** (`0x0553` manufacturer filter) when supported, with automatic fallback to active LE discovery.
+- **Beautified Native Doctor & Logs Across All 4 Frontends:**
+  - **GNOME GTK4/Libadwaita:** Native `Adw.Dialog` System Doctor with symbolic status icons, summary header, **Re-check**, and inline **Update System Rules** actions; Logs page with `Gtk.SearchEntry`, linked level filter buttons (`All` / `Info` / `Warnings & Errors`), **Clear**, **Copy**, and color-coded `Gtk.TextTag` output.
+  - **KDE Breeze:** Collapsible Kirigami-style Doctor card with status pills and inline fix button, plus search bar, level filter pills, **Clear**, **Copy**, and color-coded log rows.
+  - **Avalonia:** Collapsible Diagnostics panel, search box, **Warnings & Errors** filter toggle, and **Clear** button.
+  - **Windows WinUI 3 Fluent:** Live **System Health (Doctor)** status cards on the Drivers & Tools page (ViGEmBus, VIIPER `:3242`, DSU server, Switch 2 BLE scanner) + **Re-check**, plus search, level filter dropdown, **Copy**, **Clear**, and color-coded logs.
+
+#### What's new in v9.0.0 RC2
+- **12-Language Live Localization:** Full live-switching translations (`en`, `es`, `fr`, `de`, `ja`, `zh`, `ru`, `pt`, `gl`, `ca`, `eu`, `ast`) across GTK4/Libadwaita, KDE Breeze, Avalonia, Windows WinUI 3 / WinForms, trays, close dialogs, and GNOME Quick Settings.
+- **Ultra-Low-Latency Gyro-to-Mouse & BLE Tuning:** Gyro auto-zero drift calibration, `MouseMotionPacer` (250 Hz smooth motion), Player 1 default gyro target, per-controller gyro & Joy-Con 2 optical desk mouse overrides, serialized multi-controller BLE connect queue, and BlueZ `[LE]` low-latency polling intervals (`v4` udev rules, 67–133 Hz).
+- **Audio & Windows Polish:** Pro Controller 2 PipeWire 3.5 mm headset sink + `Pro2AudioMirror` desktop audio mirroring on Linux; Windows Pro 2 BLE loopback `MMDevice` lifetime fix, VIIPER disconnect deadlock fix, and live headset badge.
+- **UI & Power Integration:** Sculpted 2×2 SDF controller icons with live hardware colors, unified Joy-Con pair rows and logical player numbering, collapsed-by-default controller cards, Linux UPower battery reporting (`b110` gaming-input labels), and configurable close behavior (`ask` / `tray` / `quit`).
+
+#### Core Platform Features (from v9.0.0 RC1)
 - **Native Multi-Desktop UIs (Single Binary per Platform):**
   | Platform / Desktop | Default Native Frontend | Panel / Quick Settings Integration | Override |
   | --- | --- | --- | --- |
@@ -20,7 +45,7 @@
   - **Linux:** Native `/dev/uhid` virtual Switch Pro (`057e:2009`), DualSense (`054c:0ce6`), and DualShock 4 (`054c:09cc`) HID devices with Gyro & HD Rumble (automatic `/dev/uinput` fallback when `/dev/uhid` is unavailable).
   - **Windows:** `ViGEmBus` for Xbox 360 & DualShock 4 (with 6-axis motion), and `VIIPER` (`usbip-win2` on `127.0.0.1:3242`) for native Switch Pro & DualSense.
   - **HD Rumble Codec:** Full Switch 1 & Switch 2 dual-band HD Rumble synthesis and stereo forwarding.
-- **Integrated Linux System Rules Self-Upgrade:** Version-stamped embedded udev rules (`v2`) with automatic outdated/missing rule detection, one-click **"Update System Rules"** banner in `betterjoy-gui` (Polkit/`pkexec` + `/etc/modules-load.d/betterjoy.conf`), and `betterjoy setup-udev` CLI command — hot-reloads active virtual controllers to `/dev/uhid` without restarting.
+- **Integrated Linux System Rules Self-Upgrade:** Version-stamped embedded udev rules (`v4`) with automatic outdated/missing rule detection, one-click **"Update System Rules"** banner in `betterjoy-gui` (Polkit/`pkexec` + `/etc/modules-load.d/betterjoy.conf`), and `betterjoy setup-udev` CLI command — hot-reloads active virtual controllers to `/dev/uhid` without restarting.
 - **Upstream `d3xMachina/BetterJoy` Sync (Dec 2026):** Ported `hidapi 0.16.0` (`hid_read_interrupt` with dynamic Linux symbol probing so system `libhidapi-hidraw.so.0` never crashes), non-spinning reconnect timeouts (`941729f0`), `Nefarius.Drivers.HidHide 3.5.1`, single-file publish exclusions, and `UdpServer` cleanup while keeping the entire solution on `.NET 10`.
 - **Linux Polish:** High-resolution vector app logo, Freedesktop symbolic tray icon, and fixed close-time UI deadlock / D-Bus observer shutdown crash.
 - **Native Nintendo Switch 2 controller support** (Bluetooth LE & USB-C) alongside full Switch 1 controller support (`Joycon.cs` untouched):
@@ -82,13 +107,13 @@ Go to the [Releases tab](https://github.com/undecimer/BetterJoy2/releases/)!
 
 # Linux Support (Beta — Fedora / Arch / Ubuntu / SteamOS)
 
-BetterJoy2 now includes a **native Linux backend** (`BetterJoy.Linux` daemon + CLI) and a **cross-platform Avalonia desktop GUI** (`BetterJoy.App`), sharing the exact same Switch 1 & Switch 2 protocol/calibration/DSU/Opus engine via `BetterJoy.Core`.
+BetterJoy2 now includes a **native Linux backend** (`BetterJoy.Linux` daemon + CLI) and **native multi-desktop GUIs** (`BetterJoy.App`: GTK4/Libadwaita, KDE Breeze/Kirigami, and Avalonia fallback), sharing the exact same Switch 1 & Switch 2 protocol/calibration/DSU/Opus engine via `BetterJoy.Core`.
 
 **Zero kernel modules or out-of-tree BlueZ patches required:**
-- **Virtual gamepads & input:** Native Linux `/dev/uhid` virtual **Switch Pro** (`057e:2009`), **DualSense** (`054c:0ce6`), and **DualShock 4** (`054c:09cc`) HID devices with 6-axis Gyro & HD Rumble, plus `/dev/uinput` (Xbox 360 `xpad`, Force Feedback fallback, and relative mouse & keyboard for **Joy-Con 2 optical desk mouse**, gyro-to-mouse, and remaps on Wayland/X11/Gamescope).
-- **Double-input hiding:** `EVIOCGRAB` physical evdev grab (Linux equivalent of HidHide).
+- **Virtual gamepads & input:** Native Linux `/dev/uhid` virtual **Switch Pro** (`057e:2009`), **DualSense** (`054c:0ce6`), and **DualShock 4** (`054c:09cc`) HID devices with complete Sony report descriptors, 6-axis Gyro & HD Rumble, plus `/dev/uinput` (Xbox 360 `xpad`, Force Feedback fallback, and relative mouse & keyboard for **Joy-Con 2 optical desk mouse**, gyro-to-mouse, and remaps on Wayland/X11/Gamescope).
+- **Double-input hiding:** True kernel-level `libusb` Interface-0 claim for Switch 2 USB-C (leaving USB Audio untouched) + `EVIOCGRAB` physical evdev grab (Linux equivalent of HidHide).
 - **Switch 1 & Switch 2 USB-C:** `libhidapi-hidraw` (UTF-32 `wchar_t` aware) + `PF_NETLINK` hotplug + `libusb-1.0` vendor bulk channel (with HID output-report fallback).
-- **Switch 2 BLE wireless:** Raw `AF_BLUETOOTH` L2CAP ATT sockets (`BT_SECURITY_LOW`) + BlueZ D-Bus LE advertisement scanner (`Tmds.DBus.Protocol`) — bypasses BlueZ GATT/SMP pairing quirks!
+- **Switch 2 BLE wireless:** Raw `AF_BLUETOOTH` L2CAP ATT sockets (`BT_SECURITY_LOW`) + BlueZ `AdvertisementMonitor1` / D-Bus LE advertisement scanner (`Tmds.DBus.Protocol`) with live `AutoDiscoverSwitch2Ble` toggle — bypasses BlueZ GATT/SMP pairing quirks!
 - **Pro Controller 2 3.5 mm headset audio (PipeWire/PulseAudio):**
   - **BLE:** 48 kHz stereo 96 kbps CBR CELT-only Opus loopback stream (`libpulse-simple` + `Concentus`).
   - **USB-C:** UAC1 sink/source management via `pactl`, auto-unmute/mute TRRS mic on plug/unplug, and optional default microphone auto-switching.
@@ -97,11 +122,11 @@ BetterJoy2 now includes a **native Linux backend** (`BetterJoy.Linux` daemon + C
 ### Linux Quick Install
 
 **Option A — Prebuilt release (no .NET SDK required):**
-Download `BetterJoy2-v9.0.0-rc.2-linux-x64.tar.gz` from the [Releases tab](https://github.com/undecimer/BetterJoy2/releases/), then:
+Download `BetterJoy2-v9.0.0-rc.3-linux-x64.tar.gz` from the [Releases tab](https://github.com/undecimer/BetterJoy2/releases/), then:
 
 ```bash
-tar -xzf BetterJoy2-v9.0.0-rc.2-linux-x64.tar.gz
-cd BetterJoy2-v9.0.0-rc.2-linux-x64
+tar -xzf BetterJoy2-v9.0.0-rc.3-linux-x64.tar.gz
+cd BetterJoy2-v9.0.0-rc.3-linux-x64
 ./install.sh
 ```
 
@@ -116,14 +141,15 @@ Both options install `betterjoy` (CLI/daemon) and `betterjoy-gui` (GNOME GTK4/Li
 
 ### Linux Usage
 ```bash
-betterjoy doctor              # Verify /dev/uinput, /dev/uhid, libs, udev v2, Bluetooth, DSU port
+betterjoy doctor              # Verify /dev/uinput, /dev/uhid, libs, udev v4, Bluetooth, DSU port
 betterjoy setup-udev          # Install/upgrade udev rules and load uinput/uhid modules
 betterjoy mode global switchpro  # Switch global output (xbox360|switchpro|dualsense|ds4|none)
 betterjoy run                 # Start daemon (DSU :26760 + USB/HID + BLE + IPC socket)
+betterjoy quit                # Cleanly stop the running daemon or GUI
 betterjoy status              # Show connected controllers
 betterjoy pair --timeout 15   # Hold SYNC on a Switch 2 controller to pair over BLE
 betterjoy config set SwapAB true
-betterjoy-gui                 # Launch Avalonia desktop app (auto-attaches to daemon or runs in-process)
+betterjoy-gui                 # Launch native desktop app (auto-wakes existing instance or runs in-process)
 ```
 
 To run BetterJoy2 automatically on login:
